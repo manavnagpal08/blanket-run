@@ -1,0 +1,212 @@
+import type {
+  CollectionPoint,
+  CollectionPointCoverage,
+  InventoryRecord,
+  ItemCoverageDetail,
+  ItemType,
+  RankedCoverageItem,
+  Shelter,
+  ShelterRequest,
+} from "./types";
+import { getOutstandingQuantity } from "./validation";
+
+export const DEFAULT_STALE_THRESHOLD_HOURS = 24;
+
+export function isRequestStale(
+  lastConfirmedAt: string,
+  now: Date,
+  staleThresholdHours = DEFAULT_STALE_THRESHOLD_HOURS
+): { isStale: boolean; hoursSinceConfirmed: number } {
+  const confirmedMs = Date.parse(lastConfirmedAt);
+  const diffHours = (now.getTime() - confirmedMs) / (1000 * 60 * 60);
+  return {
+    isStale: diffHours >= staleThresholdHours,
+    hoursSinceConfirmed: Math.max(0, Math.round(diffHours * 10) / 10),
+  };
+}
+
+export function isRequestPastDue(neededBy: string, now: Date): boolean {
+  return now.getTime() > Date.parse(neededBy);
+}
+
+export function compareRequestsForCoverage(
+  a: ShelterRequest,
+  b: ShelterRequest
+): number {
+  // 1. Coordinator-set priority: urgent before normal
+  if (a.priority !== b.priority) {
+    return a.priority === "urgent" ? -1 : 1;
+  }
+  // 2. Earliest needed-by time first
+  const neededDiff = Date.parse(a.neededBy) - Date.parse(b.neededBy);
+  if (neededDiff !== 0) {
+    return neededDiff;
+  }
+  // 3. Oldest creation time first
+  const createdDiff = Date.parse(a.createdAt) - Date.parse(b.createdAt);
+  if (createdDiff !== 0) {
+    return createdDiff;
+  }
+  // 4. Deterministic tie-breaker
+  return a.id.localeCompare(b.id);
+}
+
+export function calculatePointCoverageForRequest(
+  request: ShelterRequest,
+  collectionPoint: CollectionPoint,
+  inventory: InventoryRecord[]
+): CollectionPointCoverage {
+  const availableByItem = new Map<ItemType, number>();
+  for (const inv of inventory) {
+    if (inv.collectionPointId === collectionPoint.id) {
+      availableByItem.set(inv.itemType, inv.available);
+    }
+  }
+
+  const items: ItemCoverageDetail[] = request.items.map((line) => {
+    const outstanding = Math.max(0, getOutstandingQuantity(line));
+    const availableAtPoint = availableByItem.get(line.itemType) ?? 0;
+    const suggestedCover = Math.min(availableAtPoint, outstanding);
+    const shortageAtPoint = Math.max(0, outstanding - availableAtPoint);
+
+    return {
+      itemType: line.itemType,
+      requested: line.requested,
+      reserved: line.reserved,
+      fulfilled: line.fulfilled,
+      outstanding,
+      availableAtPoint,
+      suggestedCover,
+      shortageAtPoint,
+    };
+  });
+
+  const totalCoveredUnits = items.reduce((sum, i) => sum + i.suggestedCover, 0);
+  const totalShortageUnits = items.reduce(
+    (sum, i) => sum + i.shortageAtPoint,
+    0
+  );
+
+  return {
+    collectionPoint,
+    items,
+    totalCoveredUnits,
+    totalShortageUnits,
+  };
+}
+
+export function buildOrderReason(params: {
+  rank: number;
+  request: ShelterRequest;
+  isStale: boolean;
+  hoursSinceConfirmed: number;
+  isPastDue: boolean;
+}): string {
+  const { rank, request, isStale, hoursSinceConfirmed, isPastDue } = params;
+  const priorityLabel =
+    request.priority === "urgent" ? "Coordinator marked Urgent" : "Normal priority";
+  const neededFormatted = new Date(request.neededBy).toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: request.timezone,
+    timeZoneName: "short",
+  });
+
+  const flags: string[] = [];
+  if (isPastDue) {
+    flags.push("past needed-by time");
+  }
+  if (isStale) {
+    flags.push(`last confirmed ${Math.floor(hoursSinceConfirmed)}h ago (needs reconfirmation)`);
+  } else {
+    flags.push(`confirmed ${Math.floor(hoursSinceConfirmed)}h ago`);
+  }
+
+  return `Ranked #${rank}: ${priorityLabel} · Needed by ${neededFormatted} · ${flags.join(" · ")}`;
+}
+
+export function rankTonightsCoverage(params: {
+  requests: ShelterRequest[];
+  shelters: Shelter[];
+  collectionPoints: CollectionPoint[];
+  inventory: InventoryRecord[];
+  now?: Date;
+  staleThresholdHours?: number;
+}): RankedCoverageItem[] {
+  const {
+    requests,
+    shelters,
+    collectionPoints,
+    inventory,
+    now = new Date(),
+    staleThresholdHours = DEFAULT_STALE_THRESHOLD_HOURS,
+  } = params;
+
+  const shelterMap = new Map(shelters.map((s) => [s.id, s]));
+
+  // Keep active requests that still have outstanding unreserved items
+  const activeRequests = requests
+    .filter((req) => req.items.some((line) => getOutstandingQuantity(line) > 0))
+    .sort(compareRequestsForCoverage);
+
+  return activeRequests.map((request, index) => {
+    const rank = index + 1;
+    const shelter = shelterMap.get(request.shelterId) ?? {
+      id: request.shelterId,
+      name: "Unknown Shelter",
+      areaLabel: "Area unspecified",
+      isSample: request.isSample,
+      createdAt: request.createdAt,
+    };
+
+    const { isStale, hoursSinceConfirmed } = isRequestStale(
+      request.lastConfirmedAt,
+      now,
+      staleThresholdHours
+    );
+    const isPastDue = isRequestPastDue(request.neededBy, now);
+
+    const allPointCoverages = collectionPoints
+      .map((cp) => calculatePointCoverageForRequest(request, cp, inventory))
+      .sort((a, b) => {
+        // Most requested units covered first; break ties deterministically by name
+        if (b.totalCoveredUnits !== a.totalCoveredUnits) {
+          return b.totalCoveredUnits - a.totalCoveredUnits;
+        }
+        return a.collectionPoint.name.localeCompare(b.collectionPoint.name);
+      });
+
+    const totals = request.items.reduce(
+      (acc, line) => ({
+        requested: acc.requested + line.requested,
+        reserved: acc.reserved + line.reserved,
+        fulfilled: acc.fulfilled + line.fulfilled,
+        outstanding: acc.outstanding + Math.max(0, getOutstandingQuantity(line)),
+      }),
+      { requested: 0, reserved: 0, fulfilled: 0, outstanding: 0 }
+    );
+
+    const orderReason = buildOrderReason({
+      rank,
+      request,
+      isStale,
+      hoursSinceConfirmed,
+      isPastDue,
+    });
+
+    return {
+      rank,
+      request,
+      shelter,
+      isStale,
+      hoursSinceConfirmed,
+      isPastDue,
+      orderReason,
+      totals,
+      recommendedPoint: allPointCoverages[0] ?? null,
+      allPointCoverages,
+    };
+  });
+}

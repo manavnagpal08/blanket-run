@@ -1,0 +1,1239 @@
+import { createHash, randomUUID } from "node:crypto";
+import {
+  GetCommand,
+  PutCommand,
+  ScanCommand,
+  TransactWriteCommand,
+  UpdateCommand,
+} from "@aws-sdk/lib-dynamodb";
+import type {
+  Claim,
+  ClaimLine,
+  ClaimStatus,
+  ClaimStatusEvent,
+  CollectionPoint,
+  InventoryRecord,
+  ItemType,
+  PendingNeedChange,
+  RequestItemLine,
+  RequestPriority,
+  Shelter,
+  ShelterRequest,
+} from "@/lib/types";
+import { getDynamoDocClient, getTableName } from "./client";
+
+export interface AuditEvent {
+  at: string;
+  actor: string;
+  action: string;
+  detail?: string;
+}
+
+export async function listLiveDashboardData(tableName = getTableName()): Promise<{
+  collectionPoints: CollectionPoint[];
+  inventory: InventoryRecord[];
+  shelters: Shelter[];
+  requests: ShelterRequest[];
+  claims: Claim[];
+}> {
+  const doc = getDynamoDocClient();
+  const items: Record<string, unknown>[] = [];
+  let exclusiveStartKey: Record<string, unknown> | undefined;
+
+  do {
+    const res = await doc.send(
+      new ScanCommand({
+        TableName: tableName,
+        ExclusiveStartKey: exclusiveStartKey,
+      })
+    );
+    if (res.Items) {
+      items.push(...res.Items);
+    }
+    exclusiveStartKey = res.LastEvaluatedKey;
+  } while (exclusiveStartKey);
+
+  const collectionPoints: CollectionPoint[] = [];
+  const inventory: InventoryRecord[] = [];
+  const claims: Claim[] = [];
+  const shelters: Shelter[] = [];
+  const requestHeaders = new Map<string, Omit<ShelterRequest, "items">>();
+  const requestLinesByReqId = new Map<string, RequestItemLine[]>();
+
+  for (const item of items) {
+    const entityType = item.entityType as string | undefined;
+    if (entityType === "COLLECTION_POINT") {
+      collectionPoints.push({
+        id: item.id as string,
+        name: item.name as string,
+        areaLabel: item.areaLabel as string,
+        isSample: false,
+        createdAt: item.createdAt as string,
+      });
+    } else if (entityType === "INVENTORY") {
+      inventory.push({
+        collectionPointId: item.collectionPointId as string,
+        itemType: item.itemType as ItemType,
+        totalReceived: item.totalReceived as number,
+        available: item.available as number,
+        reserved: item.reserved as number,
+        delivered: item.delivered as number,
+        updatedAt: item.updatedAt as string,
+      });
+    } else if (entityType === "SHELTER") {
+      shelters.push({
+        id: item.id as string,
+        name: item.name as string,
+        areaLabel: item.areaLabel as string,
+        isSample: false,
+        createdAt: item.createdAt as string,
+      });
+    } else if (entityType === "REQUEST") {
+      requestHeaders.set(item.id as string, {
+        id: item.id as string,
+        shelterId: item.shelterId as string,
+        priority: item.priority as RequestPriority,
+        neededBy: item.neededBy as string,
+        timezone: item.timezone as string,
+        lastConfirmedAt: item.lastConfirmedAt as string,
+        lastConfirmedBy: item.lastConfirmedBy as string,
+        notes: item.notes as string | undefined,
+        pendingNeedChanges: item.pendingNeedChanges as
+          | Partial<Record<ItemType, PendingNeedChange>>
+          | undefined,
+        isSample: false,
+        createdAt: item.createdAt as string,
+        updatedAt: item.updatedAt as string,
+      });
+    } else if (entityType === "REQUEST_ITEM") {
+      const reqId = item.requestId as string;
+      const lines = requestLinesByReqId.get(reqId) ?? [];
+      lines.push({
+        itemType: item.itemType as ItemType,
+        requested: item.requested as number,
+        reserved: item.reserved as number,
+        fulfilled: item.fulfilled as number,
+      });
+      requestLinesByReqId.set(reqId, lines);
+    } else if (entityType === "CLAIM") {
+      claims.push({
+        id: item.id as string,
+        collectionPointId: item.collectionPointId as string,
+        shelterId: item.shelterId as string,
+        requestId: item.requestId as string,
+        volunteerLabel: item.volunteerLabel as string,
+        status: item.status as ClaimStatus,
+        lines: item.lines as ClaimLine[],
+        idempotencyKey: item.idempotencyKey as string,
+        statusHistory: item.statusHistory as ClaimStatusEvent[],
+        isSample: false,
+        createdAt: item.createdAt as string,
+        updatedAt: item.updatedAt as string,
+      });
+    }
+  }
+
+  const requests: ShelterRequest[] = [];
+  for (const [id, header] of requestHeaders.entries()) {
+    requests.push({
+      ...header,
+      items: requestLinesByReqId.get(id) ?? [],
+    });
+  }
+
+  collectionPoints.sort((a, b) => a.name.localeCompare(b.name));
+  shelters.sort((a, b) => a.name.localeCompare(b.name));
+  claims.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+
+  return { collectionPoints, inventory, shelters, requests, claims };
+}
+
+export async function createCollectionPoint(
+  input: { name: string; areaLabel: string },
+  tableName = getTableName()
+): Promise<CollectionPoint> {
+  const doc = getDynamoDocClient();
+  const now = new Date().toISOString();
+  const record: CollectionPoint = {
+    id: `cp-${randomUUID()}`,
+    name: input.name,
+    areaLabel: input.areaLabel,
+    isSample: false,
+    createdAt: now,
+  };
+
+  await doc.send(
+    new PutCommand({
+      TableName: tableName,
+      Item: {
+        PK: `COLLECTION_POINT#${record.id}`,
+        SK: "METADATA",
+        entityType: "COLLECTION_POINT",
+        ...record,
+      },
+      ConditionExpression: "attribute_not_exists(PK)",
+    })
+  );
+
+  return record;
+}
+
+export async function createShelter(
+  input: { name: string; areaLabel: string },
+  tableName = getTableName()
+): Promise<Shelter> {
+  const doc = getDynamoDocClient();
+  const now = new Date().toISOString();
+  const record: Shelter = {
+    id: `sh-${randomUUID()}`,
+    name: input.name,
+    areaLabel: input.areaLabel,
+    isSample: false,
+    createdAt: now,
+  };
+
+  await doc.send(
+    new PutCommand({
+      TableName: tableName,
+      Item: {
+        PK: `SHELTER#${record.id}`,
+        SK: "METADATA",
+        entityType: "SHELTER",
+        ...record,
+      },
+      ConditionExpression: "attribute_not_exists(PK)",
+    })
+  );
+
+  return record;
+}
+
+export async function addInventoryStock(
+  input: {
+    collectionPointId: string;
+    itemType: ItemType;
+    quantityDelta: number;
+  },
+  tableName = getTableName()
+): Promise<InventoryRecord> {
+  const doc = getDynamoDocClient();
+  const now = new Date().toISOString();
+
+  // Verify collection point exists
+  const cpRes = await doc.send(
+    new GetCommand({
+      TableName: tableName,
+      Key: { PK: `COLLECTION_POINT#${input.collectionPointId}`, SK: "METADATA" },
+    })
+  );
+  if (!cpRes.Item) {
+    throw new Error("NOT_FOUND: Collection point does not exist.");
+  }
+
+  const res = await doc.send(
+    new UpdateCommand({
+      TableName: tableName,
+      Key: {
+        PK: `COLLECTION_POINT#${input.collectionPointId}`,
+        SK: `INVENTORY#${input.itemType}`,
+      },
+      UpdateExpression:
+        "SET entityType = if_not_exists(entityType, :et), " +
+        "collectionPointId = if_not_exists(collectionPointId, :cpId), " +
+        "itemType = if_not_exists(itemType, :itemType), " +
+        "totalReceived = if_not_exists(totalReceived, :zero) + :delta, " +
+        "available = if_not_exists(available, :zero) + :delta, " +
+        "reserved = if_not_exists(reserved, :zero), " +
+        "delivered = if_not_exists(delivered, :zero), " +
+        "updatedAt = :now",
+      ExpressionAttributeValues: {
+        ":et": "INVENTORY",
+        ":cpId": input.collectionPointId,
+        ":itemType": input.itemType,
+        ":zero": 0,
+        ":delta": input.quantityDelta,
+        ":now": now,
+      },
+      ReturnValues: "ALL_NEW",
+    })
+  );
+
+  const attrs = res.Attributes!;
+  return {
+    collectionPointId: attrs.collectionPointId as string,
+    itemType: attrs.itemType as ItemType,
+    totalReceived: attrs.totalReceived as number,
+    available: attrs.available as number,
+    reserved: attrs.reserved as number,
+    delivered: attrs.delivered as number,
+    updatedAt: attrs.updatedAt as string,
+  };
+}
+
+export async function createShelterRequest(
+  input: {
+    shelterId: string;
+    priority: RequestPriority;
+    neededBy: string;
+    timezone: string;
+    notes?: string;
+    items: Array<{ itemType: ItemType; requested: number }>;
+    actor?: string;
+  },
+  tableName = getTableName()
+): Promise<ShelterRequest> {
+  const doc = getDynamoDocClient();
+  const now = new Date().toISOString();
+  const actor = input.actor ?? "Coordinator (Local Demo)";
+
+  const shelterRes = await doc.send(
+    new GetCommand({
+      TableName: tableName,
+      Key: { PK: `SHELTER#${input.shelterId}`, SK: "METADATA" },
+    })
+  );
+  if (!shelterRes.Item) {
+    throw new Error("NOT_FOUND: Shelter does not exist.");
+  }
+
+  // Deduplicate itemTypes by summing if repeated, or reject duplicates
+  const seenTypes = new Set<ItemType>();
+  for (const item of input.items) {
+    if (seenTypes.has(item.itemType)) {
+      throw new Error(`INVALID_INPUT: Duplicate itemType '${item.itemType}'.`);
+    }
+    seenTypes.add(item.itemType);
+  }
+
+  const reqId = `req-${randomUUID()}`;
+  const header: Omit<ShelterRequest, "items"> = {
+    id: reqId,
+    shelterId: input.shelterId,
+    priority: input.priority,
+    neededBy: input.neededBy,
+    timezone: input.timezone,
+    lastConfirmedAt: now,
+    lastConfirmedBy: actor,
+    notes: input.notes,
+    isSample: false,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const lines: RequestItemLine[] = input.items.map((i) => ({
+    itemType: i.itemType,
+    requested: i.requested,
+    reserved: 0,
+    fulfilled: 0,
+  }));
+
+  const auditEvent: AuditEvent = {
+    at: now,
+    actor,
+    action: "REQUEST_CREATED",
+    detail: `Priority=${input.priority}, neededBy=${input.neededBy}`,
+  };
+
+  await doc.send(
+    new TransactWriteCommand({
+      TransactItems: [
+        {
+          Put: {
+            TableName: tableName,
+            Item: {
+              PK: `REQUEST#${reqId}`,
+              SK: "METADATA",
+              entityType: "REQUEST",
+              ...header,
+              auditTrail: [auditEvent],
+            },
+            ConditionExpression: "attribute_not_exists(PK)",
+          },
+        },
+        ...lines.map((line) => ({
+          Put: {
+            TableName: tableName,
+            Item: {
+              PK: `REQUEST#${reqId}`,
+              SK: `ITEM#${line.itemType}`,
+              entityType: "REQUEST_ITEM",
+              requestId: reqId,
+              itemType: line.itemType,
+              requested: line.requested,
+              reserved: 0,
+              fulfilled: 0,
+              outstanding: line.requested,
+              updatedAt: now,
+            },
+            ConditionExpression: "attribute_not_exists(PK)",
+          },
+        })),
+      ],
+    })
+  );
+
+  return {
+    ...header,
+    items: lines,
+  };
+}
+
+export async function reconfirmShelterRequest(
+  input: {
+    requestId: string;
+    priority?: RequestPriority;
+    neededBy?: string;
+    actor?: string;
+    /** Optional override used only by automated tests to simulate stale timestamps */
+    confirmedAt?: string;
+  },
+  tableName = getTableName()
+): Promise<ShelterRequest> {
+  const doc = getDynamoDocClient();
+  const now = input.confirmedAt ?? new Date().toISOString();
+  const actor = input.actor ?? "Coordinator (Local Demo)";
+
+  const auditEvent: AuditEvent = {
+    at: now,
+    actor,
+    action: "REQUEST_RECONFIRMED",
+    detail: input.priority
+      ? `Updated priority=${input.priority}`
+      : "Confirmed need is still active",
+  };
+
+  const setParts = [
+    "lastConfirmedAt = :now",
+    "lastConfirmedBy = :actor",
+    "updatedAt = :now",
+    "auditTrail = list_append(if_not_exists(auditTrail, :emptyList), :audit)",
+  ];
+  const exprValues: Record<string, unknown> = {
+    ":now": now,
+    ":actor": actor,
+    ":emptyList": [],
+    ":audit": [auditEvent],
+  };
+
+  if (input.priority) {
+    setParts.push("priority = :priority");
+    exprValues[":priority"] = input.priority;
+  }
+  if (input.neededBy) {
+    setParts.push("neededBy = :neededBy");
+    exprValues[":neededBy"] = input.neededBy;
+  }
+
+  let updatedAttrs: Record<string, unknown>;
+  try {
+    const res = await doc.send(
+      new UpdateCommand({
+        TableName: tableName,
+        Key: { PK: `REQUEST#${input.requestId}`, SK: "METADATA" },
+        UpdateExpression: `SET ${setParts.join(", ")}`,
+        ConditionExpression: "attribute_exists(PK)",
+        ExpressionAttributeValues: exprValues,
+        ReturnValues: "ALL_NEW",
+      })
+    );
+    updatedAttrs = res.Attributes!;
+  } catch (err: unknown) {
+    if (
+      err &&
+      typeof err === "object" &&
+      "name" in err &&
+      err.name === "ConditionalCheckFailedException"
+    ) {
+      throw new Error("NOT_FOUND: Shelter request does not exist.");
+    }
+    throw err;
+  }
+
+  // Fetch item lines
+  const linesRes = await doc.send(
+    new ScanCommand({
+      TableName: tableName,
+      FilterExpression: "PK = :pk AND entityType = :et",
+      ExpressionAttributeValues: {
+        ":pk": `REQUEST#${input.requestId}`,
+        ":et": "REQUEST_ITEM",
+      },
+    })
+  );
+
+  const items: RequestItemLine[] = (linesRes.Items ?? []).map((item) => ({
+    itemType: item.itemType as ItemType,
+    requested: item.requested as number,
+    reserved: item.reserved as number,
+    fulfilled: item.fulfilled as number,
+  }));
+
+  return {
+    id: updatedAttrs.id as string,
+    shelterId: updatedAttrs.shelterId as string,
+    priority: updatedAttrs.priority as RequestPriority,
+    neededBy: updatedAttrs.neededBy as string,
+    timezone: updatedAttrs.timezone as string,
+    lastConfirmedAt: updatedAttrs.lastConfirmedAt as string,
+    lastConfirmedBy: updatedAttrs.lastConfirmedBy as string,
+    notes: updatedAttrs.notes as string | undefined,
+    items,
+    isSample: false,
+    createdAt: updatedAttrs.createdAt as string,
+    updatedAt: updatedAttrs.updatedAt as string,
+  };
+}
+
+function computeClaimPayloadHash(input: {
+  collectionPointId: string;
+  shelterId: string;
+  requestId: string;
+  lines: ClaimLine[];
+}): string {
+  const normalizedLines = [...input.lines]
+    .sort((a, b) => a.itemType.localeCompare(b.itemType))
+    .map((l) => ({ itemType: l.itemType, quantity: l.quantity }));
+  const canonical = JSON.stringify({
+    collectionPointId: input.collectionPointId,
+    shelterId: input.shelterId,
+    requestId: input.requestId,
+    lines: normalizedLines,
+  });
+  return createHash("sha256").update(canonical).digest("hex");
+}
+
+function toClaimModel(item: Record<string, unknown>): Claim {
+  return {
+    id: item.id as string,
+    collectionPointId: item.collectionPointId as string,
+    shelterId: item.shelterId as string,
+    requestId: item.requestId as string,
+    volunteerLabel: item.volunteerLabel as string,
+    status: item.status as ClaimStatus,
+    lines: item.lines as ClaimLine[],
+    idempotencyKey: item.idempotencyKey as string,
+    statusHistory: item.statusHistory as ClaimStatusEvent[],
+    isSample: false,
+    createdAt: item.createdAt as string,
+    updatedAt: item.updatedAt as string,
+  };
+}
+
+export const DEFAULT_IDEMPOTENCY_RETRY_DELAYS_MS = [50, 100, 200, 400, 600];
+
+export async function resolveExistingIdempotentClaim(
+  doc: Pick<ReturnType<typeof getDynamoDocClient>, "send">,
+  tableName: string,
+  idempotencyKey: string,
+  payloadHash: string,
+  retryDelaysMs: number[] = [],
+  sleepFn: (ms: number) => Promise<void> = (ms) =>
+    new Promise((r) => setTimeout(r, ms))
+): Promise<{ claim: Claim; idempotentReplay: boolean } | null> {
+  let idemRes = await doc.send(
+    new GetCommand({
+      TableName: tableName,
+      Key: { PK: `IDEMPOTENCY#${idempotencyKey}`, SK: "METADATA" },
+      ConsistentRead: true,
+    })
+  );
+
+  // Bounded backoff loop if a competing TransactionConflict is still committing
+  for (const delayMs of retryDelaysMs) {
+    if (idemRes.Item) break;
+    await sleepFn(delayMs);
+    idemRes = await doc.send(
+      new GetCommand({
+        TableName: tableName,
+        Key: { PK: `IDEMPOTENCY#${idempotencyKey}`, SK: "METADATA" },
+        ConsistentRead: true,
+      })
+    );
+  }
+
+  if (!idemRes.Item) {
+    return null;
+  }
+
+  if (idemRes.Item.payloadHash !== payloadHash) {
+    throw new Error(
+      "CONFLICT: Idempotency key was already used with a different claim payload."
+    );
+  }
+
+  const existingClaim = await doc.send(
+    new GetCommand({
+      TableName: tableName,
+      Key: { PK: `CLAIM#${idemRes.Item.claimId as string}`, SK: "METADATA" },
+      ConsistentRead: true,
+    })
+  );
+
+  if (!existingClaim.Item) {
+    throw new Error("NOT_FOUND: Existing idempotent claim record missing.");
+  }
+
+  return {
+    claim: toClaimModel(existingClaim.Item),
+    idempotentReplay: true,
+  };
+}
+
+export async function createAtomicClaim(
+  input: {
+    collectionPointId: string;
+    shelterId: string;
+    requestId: string;
+    volunteerLabel: string;
+    idempotencyKey: string;
+    lines: ClaimLine[];
+  },
+  tableName = getTableName()
+): Promise<{ claim: Claim; idempotentReplay: boolean }> {
+  const doc = getDynamoDocClient();
+  const payloadHash = computeClaimPayloadHash(input);
+
+  // Fast-path strongly consistent idempotency check
+  const fastExisting = await resolveExistingIdempotentClaim(
+    doc,
+    tableName,
+    input.idempotencyKey,
+    payloadHash
+  );
+  if (fastExisting) {
+    return fastExisting;
+  }
+
+  const now = new Date().toISOString();
+  const claimId = `claim-${randomUUID()}`;
+  const claim: Claim = {
+    id: claimId,
+    collectionPointId: input.collectionPointId,
+    shelterId: input.shelterId,
+    requestId: input.requestId,
+    volunteerLabel: input.volunteerLabel,
+    status: "CLAIMED",
+    lines: input.lines,
+    idempotencyKey: input.idempotencyKey,
+    statusHistory: [
+      {
+        status: "CLAIMED",
+        at: now,
+        actor: input.volunteerLabel,
+      },
+    ],
+    isSample: false,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const transactItems = [
+    // 0: Ensure request exists and belongs to the selected shelter
+    {
+      ConditionCheck: {
+        TableName: tableName,
+        Key: { PK: `REQUEST#${input.requestId}`, SK: "METADATA" },
+        ConditionExpression: "attribute_exists(PK) AND shelterId = :shelterId",
+        ExpressionAttributeValues: {
+          ":shelterId": input.shelterId,
+        },
+      },
+    },
+    // 1: Idempotency guard
+    {
+      Put: {
+        TableName: tableName,
+        Item: {
+          PK: `IDEMPOTENCY#${input.idempotencyKey}`,
+          SK: "METADATA",
+          entityType: "IDEMPOTENCY",
+          idempotencyKey: input.idempotencyKey,
+          payloadHash,
+          claimId,
+          createdAt: now,
+        },
+        ConditionExpression: "attribute_not_exists(PK)",
+      },
+    },
+    // 2: Claim record
+    {
+      Put: {
+        TableName: tableName,
+        Item: {
+          PK: `CLAIM#${claimId}`,
+          SK: "METADATA",
+          entityType: "CLAIM",
+          ...claim,
+        },
+        ConditionExpression: "attribute_not_exists(PK)",
+      },
+    },
+    // 3..: Per-item atomic inventory + shelter demand updates
+    ...input.lines.flatMap((line) => [
+      {
+        Update: {
+          TableName: tableName,
+          Key: {
+            PK: `COLLECTION_POINT#${input.collectionPointId}`,
+            SK: `INVENTORY#${line.itemType}`,
+          },
+          UpdateExpression:
+            "SET available = available - :qty, reserved = reserved + :qty, updatedAt = :now",
+          ConditionExpression: "attribute_exists(PK) AND available >= :qty",
+          ExpressionAttributeValues: {
+            ":qty": line.quantity,
+            ":now": now,
+          },
+        },
+      },
+      {
+        Update: {
+          TableName: tableName,
+          Key: {
+            PK: `REQUEST#${input.requestId}`,
+            SK: `ITEM#${line.itemType}`,
+          },
+          UpdateExpression:
+            "SET reserved = reserved + :qty, outstanding = outstanding - :qty, updatedAt = :now",
+          ConditionExpression: "attribute_exists(PK) AND outstanding >= :qty",
+          ExpressionAttributeValues: {
+            ":qty": line.quantity,
+            ":now": now,
+          },
+        },
+      },
+    ]),
+  ];
+
+  try {
+    await doc.send(new TransactWriteCommand({ TransactItems: transactItems }));
+    return { claim, idempotentReplay: false };
+  } catch (err: unknown) {
+    if (
+      err &&
+      typeof err === "object" &&
+      "name" in err &&
+      err.name === "TransactionCanceledException"
+    ) {
+      const reasons =
+        "CancellationReasons" in err &&
+        Array.isArray((err as { CancellationReasons?: unknown[] }).CancellationReasons)
+          ? (err as { CancellationReasons: Array<{ Code?: string }> }).CancellationReasons
+          : [];
+
+      // Check if idempotency race occurred (ConditionalCheckFailed or TransactionConflict)
+      if (
+        reasons[1]?.Code === "ConditionalCheckFailed" ||
+        reasons[1]?.Code === "TransactionConflict"
+      ) {
+        const resolved = await resolveExistingIdempotentClaim(
+          doc,
+          tableName,
+          input.idempotencyKey,
+          payloadHash,
+          DEFAULT_IDEMPOTENCY_RETRY_DELAYS_MS
+        );
+        if (resolved) {
+          return resolved;
+        }
+        throw new Error(
+          "CONFLICT: Concurrent claim attempt with this idempotency key did not complete; retry with the same key without creating a second reservation."
+        );
+      }
+
+      // Check if request/shelter mismatch occurred
+      if (reasons[0]?.Code === "ConditionalCheckFailed") {
+        const reqRes = await doc.send(
+          new GetCommand({
+            TableName: tableName,
+            Key: { PK: `REQUEST#${input.requestId}`, SK: "METADATA" },
+          })
+        );
+        if (!reqRes.Item) {
+          throw new Error("NOT_FOUND: Shelter request does not exist.");
+        }
+        throw new Error(
+          "INVALID_INPUT: Request does not belong to the selected shelter."
+        );
+      }
+
+      throw new Error(
+        "CONFLICT: Available stock or outstanding shelter demand changed concurrently. Refresh and try again; no quantities were modified."
+      );
+    }
+    throw err;
+  }
+}
+
+export async function transitionClaimStatus(
+  input: {
+    claimId: string;
+    targetStatus: "PICKED_UP" | "DELIVERED" | "CANCELLED";
+    actor: string;
+  },
+  tableName = getTableName()
+): Promise<Claim> {
+  const doc = getDynamoDocClient();
+  const existingRes = await doc.send(
+    new GetCommand({
+      TableName: tableName,
+      Key: { PK: `CLAIM#${input.claimId}`, SK: "METADATA" },
+    })
+  );
+
+  if (!existingRes.Item) {
+    throw new Error("NOT_FOUND: Claim does not exist.");
+  }
+
+  const current = toClaimModel(existingRes.Item);
+  const allowed: Record<ClaimStatus, ClaimStatus[]> = {
+    CLAIMED: ["PICKED_UP", "CANCELLED"],
+    PICKED_UP: ["DELIVERED"],
+    DELIVERED: [],
+    CANCELLED: [],
+  };
+
+  if (!allowed[current.status].includes(input.targetStatus)) {
+    throw new Error(
+      `CONFLICT: Cannot transition claim from ${current.status} to ${input.targetStatus}.`
+    );
+  }
+
+  const now = new Date().toISOString();
+  const event: ClaimStatusEvent = {
+    status: input.targetStatus,
+    at: now,
+    actor: input.actor,
+  };
+
+  if (input.targetStatus === "PICKED_UP") {
+    try {
+      const res = await doc.send(
+        new UpdateCommand({
+          TableName: tableName,
+          Key: { PK: `CLAIM#${input.claimId}`, SK: "METADATA" },
+          UpdateExpression:
+            "SET #status = :target, updatedAt = :now, statusHistory = list_append(statusHistory, :evt)",
+          ConditionExpression: "#status = :expected",
+          ExpressionAttributeNames: { "#status": "status" },
+          ExpressionAttributeValues: {
+            ":target": "PICKED_UP",
+            ":expected": "CLAIMED",
+            ":now": now,
+            ":evt": [event],
+          },
+          ReturnValues: "ALL_NEW",
+        })
+      );
+      return toClaimModel(res.Attributes!);
+    } catch (err: unknown) {
+      if (
+        err &&
+        typeof err === "object" &&
+        "name" in err &&
+        err.name === "ConditionalCheckFailedException"
+      ) {
+        throw new Error(
+          "CONFLICT: Claim status changed concurrently; refresh and try again."
+        );
+      }
+      throw err;
+    }
+  }
+
+  const expectedCurrent =
+    input.targetStatus === "DELIVERED" ? "PICKED_UP" : "CLAIMED";
+
+  const transactItems = [
+    {
+      Update: {
+        TableName: tableName,
+        Key: { PK: `CLAIM#${input.claimId}`, SK: "METADATA" },
+        UpdateExpression:
+          "SET #status = :target, updatedAt = :now, statusHistory = list_append(statusHistory, :evt)",
+        ConditionExpression: "#status = :expected",
+        ExpressionAttributeNames: { "#status": "status" },
+        ExpressionAttributeValues: {
+          ":target": input.targetStatus,
+          ":expected": expectedCurrent,
+          ":now": now,
+          ":evt": [event],
+        },
+      },
+    },
+    ...current.lines.flatMap((line) => {
+      if (input.targetStatus === "DELIVERED") {
+        return [
+          {
+            Update: {
+              TableName: tableName,
+              Key: {
+                PK: `COLLECTION_POINT#${current.collectionPointId}`,
+                SK: `INVENTORY#${line.itemType}`,
+              },
+              UpdateExpression:
+                "SET reserved = reserved - :qty, delivered = delivered + :qty, updatedAt = :now",
+              ConditionExpression: "reserved >= :qty",
+              ExpressionAttributeValues: {
+                ":qty": line.quantity,
+                ":now": now,
+              },
+            },
+          },
+          {
+            Update: {
+              TableName: tableName,
+              Key: {
+                PK: `REQUEST#${current.requestId}`,
+                SK: `ITEM#${line.itemType}`,
+              },
+              UpdateExpression:
+                "SET reserved = reserved - :qty, fulfilled = fulfilled + :qty, updatedAt = :now",
+              ConditionExpression: "reserved >= :qty",
+              ExpressionAttributeValues: {
+                ":qty": line.quantity,
+                ":now": now,
+              },
+            },
+          },
+        ];
+      }
+
+      // CANCELLED (from CLAIMED): release reserved back to available & outstanding
+      return [
+        {
+          Update: {
+            TableName: tableName,
+            Key: {
+              PK: `COLLECTION_POINT#${current.collectionPointId}`,
+              SK: `INVENTORY#${line.itemType}`,
+            },
+            UpdateExpression:
+              "SET available = available + :qty, reserved = reserved - :qty, updatedAt = :now",
+            ConditionExpression: "reserved >= :qty",
+            ExpressionAttributeValues: {
+              ":qty": line.quantity,
+              ":now": now,
+            },
+          },
+        },
+        {
+          Update: {
+            TableName: tableName,
+            Key: {
+              PK: `REQUEST#${current.requestId}`,
+              SK: `ITEM#${line.itemType}`,
+            },
+            UpdateExpression:
+              "SET reserved = reserved - :qty, outstanding = outstanding + :qty, updatedAt = :now",
+            ConditionExpression: "reserved >= :qty",
+            ExpressionAttributeValues: {
+              ":qty": line.quantity,
+              ":now": now,
+            },
+          },
+        },
+      ];
+    }),
+  ];
+
+  try {
+    await doc.send(new TransactWriteCommand({ TransactItems: transactItems }));
+    return {
+      ...current,
+      status: input.targetStatus,
+      updatedAt: now,
+      statusHistory: [...current.statusHistory, event],
+    };
+  } catch (err: unknown) {
+    if (
+      err &&
+      typeof err === "object" &&
+      "name" in err &&
+      err.name === "TransactionCanceledException"
+    ) {
+      throw new Error(
+        "CONFLICT: Claim or inventory state changed concurrently; refresh and try again."
+      );
+    }
+    throw err;
+  }
+}
+
+export async function proposeRequestItemChange(
+  input: {
+    requestId: string;
+    itemType: ItemType;
+    proposedRequested: number;
+    actor: string;
+  },
+  tableName = getTableName()
+): Promise<{
+  applied: boolean;
+  reviewRequired: boolean;
+  pendingChange?: PendingNeedChange;
+  request: ShelterRequest;
+}> {
+  const doc = getDynamoDocClient();
+
+  const [headerRes, lineRes, claimsRes] = await Promise.all([
+    doc.send(
+      new GetCommand({
+        TableName: tableName,
+        Key: { PK: `REQUEST#${input.requestId}`, SK: "METADATA" },
+        ConsistentRead: true,
+      })
+    ),
+    doc.send(
+      new GetCommand({
+        TableName: tableName,
+        Key: { PK: `REQUEST#${input.requestId}`, SK: `ITEM#${input.itemType}` },
+        ConsistentRead: true,
+      })
+    ),
+    doc.send(
+      new ScanCommand({
+        TableName: tableName,
+        ConsistentRead: true,
+        FilterExpression: "entityType = :et AND requestId = :reqId",
+        ExpressionAttributeValues: {
+          ":et": "CLAIM",
+          ":reqId": input.requestId,
+        },
+      })
+    ),
+  ]);
+
+  if (!headerRes.Item || !lineRes.Item) {
+    throw new Error("NOT_FOUND: Shelter request or item line does not exist.");
+  }
+
+  const header = headerRes.Item;
+  const line = lineRes.Item;
+  const expectedReserved = line.reserved as number;
+  const expectedFulfilled = line.fulfilled as number;
+  const expectedUpdatedAt = header.updatedAt as string;
+  const committed = expectedReserved + expectedFulfilled;
+  const existingPending =
+    (header.pendingNeedChanges as Partial<Record<ItemType, PendingNeedChange>> | undefined) ??
+    {};
+
+  const now = new Date().toISOString();
+
+  // Case 1: Proposed quantity >= committed (reserved + fulfilled) -> apply atomically
+  if (input.proposedRequested >= committed) {
+    const newOutstanding = input.proposedRequested - committed;
+    const nextPending = { ...existingPending };
+    delete nextPending[input.itemType];
+
+    const auditEvent: AuditEvent = {
+      at: now,
+      actor: input.actor,
+      action: "REQUEST_QUANTITY_UPDATED",
+      detail: `${input.itemType}: requested ${line.requested as number} -> ${input.proposedRequested} (committed=${committed}, outstanding=${newOutstanding})`,
+    };
+
+    try {
+      await doc.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Update: {
+                TableName: tableName,
+                Key: {
+                  PK: `REQUEST#${input.requestId}`,
+                  SK: `ITEM#${input.itemType}`,
+                },
+                UpdateExpression:
+                  "SET requested = :proposed, outstanding = :outstanding, updatedAt = :now",
+                ConditionExpression:
+                  "attribute_exists(PK) AND reserved = :expectedReserved AND fulfilled = :expectedFulfilled",
+                ExpressionAttributeValues: {
+                  ":proposed": input.proposedRequested,
+                  ":outstanding": newOutstanding,
+                  ":now": now,
+                  ":expectedReserved": expectedReserved,
+                  ":expectedFulfilled": expectedFulfilled,
+                },
+              },
+            },
+            {
+              Update: {
+                TableName: tableName,
+                Key: { PK: `REQUEST#${input.requestId}`, SK: "METADATA" },
+                UpdateExpression:
+                  "SET pendingNeedChanges = :pending, updatedAt = :now, auditTrail = list_append(if_not_exists(auditTrail, :emptyList), :audit)",
+                ConditionExpression:
+                  "attribute_exists(PK) AND updatedAt = :expectedUpdatedAt",
+                ExpressionAttributeValues: {
+                  ":pending": nextPending,
+                  ":now": now,
+                  ":emptyList": [],
+                  ":audit": [auditEvent],
+                  ":expectedUpdatedAt": expectedUpdatedAt,
+                },
+              },
+            },
+          ],
+        })
+      );
+    } catch (err: unknown) {
+      if (
+        err &&
+        typeof err === "object" &&
+        "name" in err &&
+        err.name === "TransactionCanceledException"
+      ) {
+        throw new Error(
+          "CONFLICT: Request or claim quantities changed concurrently while updating need; refresh and try again."
+        );
+      }
+      throw err;
+    }
+
+    const updatedLinesRes = await doc.send(
+      new ScanCommand({
+        TableName: tableName,
+        ConsistentRead: true,
+        FilterExpression: "PK = :pk AND entityType = :et",
+        ExpressionAttributeValues: {
+          ":pk": `REQUEST#${input.requestId}`,
+          ":et": "REQUEST_ITEM",
+        },
+      })
+    );
+
+    return {
+      applied: true,
+      reviewRequired: false,
+      request: {
+        id: header.id as string,
+        shelterId: header.shelterId as string,
+        priority: header.priority as RequestPriority,
+        neededBy: header.neededBy as string,
+        timezone: header.timezone as string,
+        lastConfirmedAt: header.lastConfirmedAt as string,
+        lastConfirmedBy: header.lastConfirmedBy as string,
+        notes: header.notes as string | undefined,
+        pendingNeedChanges: nextPending,
+        items: (updatedLinesRes.Items ?? []).map((item) => ({
+          itemType: item.itemType as ItemType,
+          requested: item.requested as number,
+          reserved: item.reserved as number,
+          fulfilled: item.fulfilled as number,
+        })),
+        isSample: false,
+        createdAt: header.createdAt as string,
+        updatedAt: now,
+      },
+    };
+  }
+
+  // Case 2: Proposed quantity < committed -> do NOT alter counts; persist review warning + audit event
+  const matchingClaims = (claimsRes.Items ?? []).filter((c) => {
+    const status = c.status as ClaimStatus;
+    if (status !== "CLAIMED" && status !== "PICKED_UP") return false;
+    const cLines = (c.lines as ClaimLine[]) ?? [];
+    return cLines.some((l) => l.itemType === input.itemType && l.quantity > 0);
+  });
+
+  const hasPickedUpClaim = matchingClaims.some(
+    (c) => (c.status as ClaimStatus) === "PICKED_UP"
+  );
+
+  const reason = hasPickedUpClaim
+    ? `Coordinator review needed: proposed ${input.proposedRequested} ${input.itemType}, but ${committed} already committed (including PICKED_UP stock). Manual coordination with the volunteer is needed; no automatic cancellation, rerouting, or notification was sent.`
+    : `Coordinator review needed: proposed ${input.proposedRequested} ${input.itemType}, but ${committed} already committed. Cancel an active CLAIMED pickup to release its reservation, then retry the reduction.`;
+
+  const pendingChange: PendingNeedChange = {
+    itemType: input.itemType,
+    proposedRequested: input.proposedRequested,
+    committedQuantity: committed,
+    hasPickedUpClaim,
+    reason,
+    requestedAt: now,
+    requestedBy: input.actor,
+  };
+
+  const nextPending: Partial<Record<ItemType, PendingNeedChange>> = {
+    ...existingPending,
+    [input.itemType]: pendingChange,
+  };
+
+  const auditEvent: AuditEvent = {
+    at: now,
+    actor: input.actor,
+    action: "NEED_CHANGE_REVIEW_REQUIRED",
+    detail: `${input.itemType}: proposed ${input.proposedRequested} < committed ${committed} (hasPickedUp=${hasPickedUpClaim})`,
+  };
+
+  try {
+    await doc.send(
+      new UpdateCommand({
+        TableName: tableName,
+        Key: { PK: `REQUEST#${input.requestId}`, SK: "METADATA" },
+        UpdateExpression:
+          "SET pendingNeedChanges = :pending, updatedAt = :now, auditTrail = list_append(if_not_exists(auditTrail, :emptyList), :audit)",
+        ConditionExpression:
+          "attribute_exists(PK) AND updatedAt = :expectedUpdatedAt",
+        ExpressionAttributeValues: {
+          ":pending": nextPending,
+          ":now": now,
+          ":emptyList": [],
+          ":audit": [auditEvent],
+          ":expectedUpdatedAt": expectedUpdatedAt,
+        },
+      })
+    );
+  } catch (err: unknown) {
+    if (
+      err &&
+      typeof err === "object" &&
+      "name" in err &&
+      err.name === "ConditionalCheckFailedException"
+    ) {
+      throw new Error(
+        "CONFLICT: Request metadata changed concurrently; refresh and try again."
+      );
+    }
+    throw err;
+  }
+
+  const unchangedLinesRes = await doc.send(
+    new ScanCommand({
+      TableName: tableName,
+      ConsistentRead: true,
+      FilterExpression: "PK = :pk AND entityType = :et",
+      ExpressionAttributeValues: {
+        ":pk": `REQUEST#${input.requestId}`,
+        ":et": "REQUEST_ITEM",
+      },
+    })
+  );
+
+  return {
+    applied: false,
+    reviewRequired: true,
+    pendingChange,
+    request: {
+      id: header.id as string,
+      shelterId: header.shelterId as string,
+      priority: header.priority as RequestPriority,
+      neededBy: header.neededBy as string,
+      timezone: header.timezone as string,
+      lastConfirmedAt: header.lastConfirmedAt as string,
+      lastConfirmedBy: header.lastConfirmedBy as string,
+      notes: header.notes as string | undefined,
+      pendingNeedChanges: nextPending,
+      items: (unchangedLinesRes.Items ?? []).map((item) => ({
+        itemType: item.itemType as ItemType,
+        requested: item.requested as number,
+        reserved: item.reserved as number,
+        fulfilled: item.fulfilled as number,
+      })),
+      isSample: false,
+      createdAt: header.createdAt as string,
+      updatedAt: now,
+    },
+  };
+}

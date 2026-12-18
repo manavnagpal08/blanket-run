@@ -1,0 +1,134 @@
+export const ITEM_TYPES = ["blankets", "jackets"] as const;
+export type ItemType = (typeof ITEM_TYPES)[number];
+
+export const REQUEST_PRIORITIES = ["urgent", "normal"] as const;
+export type RequestPriority = (typeof REQUEST_PRIORITIES)[number];
+
+export const CLAIM_STATUSES = [
+  "CLAIMED",
+  "PICKED_UP",
+  "DELIVERED",
+  "CANCELLED",
+] as const;
+export type ClaimStatus = (typeof CLAIM_STATUSES)[number];
+
+export interface CollectionPoint {
+  id: string;
+  name: string;
+  areaLabel: string;
+  isSample: boolean;
+  createdAt: string;
+}
+
+export interface InventoryRecord {
+  collectionPointId: string;
+  itemType: ItemType;
+  totalReceived: number;
+  available: number;
+  reserved: number;
+  delivered: number;
+  updatedAt: string;
+}
+
+export interface Shelter {
+  id: string;
+  name: string;
+  areaLabel: string;
+  isSample: boolean;
+  createdAt: string;
+}
+
+export interface RequestItemLine {
+  itemType: ItemType;
+  requested: number;
+  reserved: number;
+  fulfilled: number;
+}
+
+export interface PendingNeedChange {
+  itemType: ItemType;
+  proposedRequested: number;
+  committedQuantity: number;
+  hasPickedUpClaim: boolean;
+  reason: string;
+  requestedAt: string;
+  requestedBy: string;
+}
+
+export interface ShelterRequest {
+  id: string;
+  shelterId: string;
+  priority: RequestPriority;
+  neededBy: string;
+  timezone: string;
+  lastConfirmedAt: string;
+  lastConfirmedBy: string;
+  notes?: string;
+  items: RequestItemLine[];
+  pendingNeedChanges?: Partial<Record<ItemType, PendingNeedChange>>;
+  isSample: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ClaimLine {
+  itemType: ItemType;
+  quantity: number;
+}
+
+export interface ClaimStatusEvent {
+  status: ClaimStatus;
+  at: string;
+  actor: string;
+}
+
+export interface Claim {
+  id: string;
+  collectionPointId: string;
+  shelterId: string;
+  requestId: string;
+  volunteerLabel: string;
+  status: ClaimStatus;
+  lines: ClaimLine[];
+  idempotencyKey: string;
+  statusHistory: ClaimStatusEvent[];
+  isSample: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ItemCoverageDetail {
+  itemType: ItemType;
+  requested: number;
+  reserved: number;
+  fulfilled: number;
+  outstanding: number;
+  availableAtPoint: number;
+  suggestedCover: number;
+  shortageAtPoint: number;
+}
+
+export interface CollectionPointCoverage {
+  collectionPoint: CollectionPoint;
+  items: ItemCoverageDetail[];
+  totalCoveredUnits: number;
+  totalShortageUnits: number;
+}
+
+export interface RankedCoverageItem {
+  rank: number;
+  request: ShelterRequest;
+  shelter: Shelter;
+  isStale: boolean;
+  hoursSinceConfirmed: number;
+  isPastDue: boolean;
+  orderReason: string;
+  totals: {
+    requested: number;
+    reserved: number;
+    fulfilled: number;
+    outstanding: number;
+  };
+  recommendedPoint: CollectionPointCoverage | null;
+  allPointCoverages: CollectionPointCoverage[];
+}
