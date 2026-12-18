@@ -721,10 +721,11 @@ export async function createAtomicClaim(
           ? (err as { CancellationReasons: Array<{ Code?: string }> }).CancellationReasons
           : [];
 
-      // Check if idempotency race occurred (ConditionalCheckFailed or TransactionConflict)
+      // Check if idempotency race occurred (ConditionalCheckFailed on idempotency Put,
+      // or TransactionConflict on any overlapping item while same-key tx was committing)
       if (
         reasons[1]?.Code === "ConditionalCheckFailed" ||
-        reasons[1]?.Code === "TransactionConflict"
+        reasons.some((r) => r?.Code === "TransactionConflict")
       ) {
         const resolved = await resolveExistingIdempotentClaim(
           doc,
@@ -736,9 +737,11 @@ export async function createAtomicClaim(
         if (resolved) {
           return resolved;
         }
-        throw new Error(
-          "CONFLICT: Concurrent claim attempt with this idempotency key did not complete; retry with the same key without creating a second reservation."
-        );
+        if (reasons[1]?.Code === "ConditionalCheckFailed") {
+          throw new Error(
+            "CONFLICT: Concurrent claim attempt with this idempotency key did not complete; retry with the same key without creating a second reservation."
+          );
+        }
       }
 
       // Check if request/shelter mismatch occurred
@@ -1233,6 +1236,130 @@ export async function proposeRequestItemChange(
       })),
       isSample: false,
       createdAt: header.createdAt as string,
+      updatedAt: now,
+    },
+  };
+}
+
+export async function withdrawPendingNeedChange(
+  input: {
+    requestId: string;
+    itemType: ItemType;
+    actor: string;
+  },
+  tableName = getTableName()
+): Promise<{
+  withdrawn: boolean;
+  outcome: "WITHDRAWN";
+  resolvedAt: string;
+  request: ShelterRequest;
+}> {
+  const doc = getDynamoDocClient();
+  const headerRes = await doc.send(
+    new GetCommand({
+      TableName: tableName,
+      Key: { PK: `REQUEST#${input.requestId}`, SK: "METADATA" },
+      ConsistentRead: true,
+    })
+  );
+
+  if (!headerRes.Item) {
+    throw new Error("NOT_FOUND: Shelter request does not exist.");
+  }
+
+  const header = headerRes.Item;
+  const expectedUpdatedAt = header.updatedAt as string;
+  const pendingMap =
+    (header.pendingNeedChanges as Partial<Record<ItemType, PendingNeedChange>> | undefined) ??
+    {};
+
+  if (!pendingMap[input.itemType]) {
+    throw new Error(
+      `CONFLICT: No unresolved need-change exception exists for ${input.itemType}; it may already be resolved or withdrawn.`
+    );
+  }
+
+  const now = new Date().toISOString();
+  const auditEvent: AuditEvent = {
+    at: now,
+    actor: input.actor,
+    action: "NEED_CHANGE_WITHDRAWN",
+    detail: `${input.itemType}: coordinator explicitly withdrew proposed ${pendingMap[input.itemType]!.proposedRequested} (request remains ${pendingMap[input.itemType]!.committedQuantity}+ committed)`,
+  };
+
+  let updatedAttrs: Record<string, unknown>;
+  try {
+    const res = await doc.send(
+      new UpdateCommand({
+        TableName: tableName,
+        Key: { PK: `REQUEST#${input.requestId}`, SK: "METADATA" },
+        UpdateExpression:
+          "REMOVE pendingNeedChanges.#itemType SET updatedAt = :now, auditTrail = list_append(if_not_exists(auditTrail, :emptyList), :audit)",
+        ConditionExpression:
+          "attribute_exists(PK) AND attribute_exists(pendingNeedChanges.#itemType) AND updatedAt = :expectedUpdatedAt",
+        ExpressionAttributeNames: {
+          "#itemType": input.itemType,
+        },
+        ExpressionAttributeValues: {
+          ":now": now,
+          ":emptyList": [],
+          ":audit": [auditEvent],
+          ":expectedUpdatedAt": expectedUpdatedAt,
+        },
+        ReturnValues: "ALL_NEW",
+      })
+    );
+    updatedAttrs = res.Attributes!;
+  } catch (err: unknown) {
+    if (
+      err &&
+      typeof err === "object" &&
+      "name" in err &&
+      err.name === "ConditionalCheckFailedException"
+    ) {
+      throw new Error(
+        "CONFLICT: Exception was already resolved/withdrawn or request changed concurrently; refresh and try again."
+      );
+    }
+    throw err;
+  }
+
+  const linesRes = await doc.send(
+    new ScanCommand({
+      TableName: tableName,
+      ConsistentRead: true,
+      FilterExpression: "PK = :pk AND entityType = :et",
+      ExpressionAttributeValues: {
+        ":pk": `REQUEST#${input.requestId}`,
+        ":et": "REQUEST_ITEM",
+      },
+    })
+  );
+
+  return {
+    withdrawn: true,
+    outcome: "WITHDRAWN",
+    resolvedAt: now,
+    request: {
+      id: updatedAttrs.id as string,
+      shelterId: updatedAttrs.shelterId as string,
+      priority: updatedAttrs.priority as RequestPriority,
+      neededBy: updatedAttrs.neededBy as string,
+      timezone: updatedAttrs.timezone as string,
+      lastConfirmedAt: updatedAttrs.lastConfirmedAt as string,
+      lastConfirmedBy: updatedAttrs.lastConfirmedBy as string,
+      notes: updatedAttrs.notes as string | undefined,
+      pendingNeedChanges: updatedAttrs.pendingNeedChanges as
+        | Partial<Record<ItemType, PendingNeedChange>>
+        | undefined,
+      items: (linesRes.Items ?? []).map((item) => ({
+        itemType: item.itemType as ItemType,
+        requested: item.requested as number,
+        reserved: item.reserved as number,
+        fulfilled: item.fulfilled as number,
+      })),
+      isSample: false,
+      createdAt: updatedAttrs.createdAt as string,
       updatedAt: now,
     },
   };

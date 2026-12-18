@@ -15,6 +15,7 @@ import {
   listLiveDashboardData,
   proposeRequestItemChange,
   transitionClaimStatus,
+  withdrawPendingNeedChange,
 } from "./repository";
 
 describe("Changed-need-during-delivery (real AWS blanket-run table)", () => {
@@ -311,5 +312,76 @@ describe("Changed-need-during-delivery (real AWS blanket-run table)", () => {
     const finalReq = snap.requests.find((r) => r.id === req.id)!;
     // The blankets warning must still be present (never silently lost)
     expect(finalReq.pendingNeedChanges?.blankets).toBeDefined();
+
+    // 8. Multiple exceptions: claim 2 jackets, then propose reducing jackets to 1
+    //    so BOTH blankets and jackets are simultaneously unresolved in the queue
+    const jClaimKey = `cn-jclaim-${randomUUID()}`;
+    const jClaim = await createAtomicClaim(
+      {
+        collectionPointId: cp.id,
+        shelterId: shelter.id,
+        requestId: req.id,
+        volunteerLabel: "Vol Jackets",
+        idempotencyKey: jClaimKey,
+        lines: [{ itemType: "jackets", quantity: 2 }],
+      },
+      tableName
+    );
+    trackKey(`CLAIM#${jClaim.claim.id}`, "METADATA");
+    trackKey(`IDEMPOTENCY#${jClaimKey}`, "METADATA");
+
+    const jReview = await proposeRequestItemChange(
+      {
+        requestId: req.id,
+        itemType: "jackets",
+        proposedRequested: 1,
+        actor: "Coordinator Test",
+      },
+      tableName
+    );
+    expect(jReview.reviewRequired).toBe(true);
+
+    snap = await listLiveDashboardData(tableName);
+    const multiReq = snap.requests.find((r) => r.id === req.id)!;
+    expect(multiReq.pendingNeedChanges?.blankets).toBeDefined();
+    expect(multiReq.pendingNeedChanges?.jackets).toBeDefined();
+
+    // 9. Explicit withdrawal of jackets exception: removes ONLY jackets, preserves blankets,
+    //    does NOT alter stock/demand/claim status, and rejects repeated withdrawal
+    const withdrawn = await withdrawPendingNeedChange(
+      {
+        requestId: req.id,
+        itemType: "jackets",
+        actor: "Coordinator Test",
+      },
+      tableName
+    );
+    expect(withdrawn.withdrawn).toBe(true);
+    expect(withdrawn.outcome).toBe("WITHDRAWN");
+    expect(withdrawn.request.pendingNeedChanges?.jackets).toBeUndefined();
+    expect(withdrawn.request.pendingNeedChanges?.blankets).toBeDefined();
+
+    // Repeated withdrawal must fail with CONFLICT
+    await expect(
+      withdrawPendingNeedChange(
+        {
+          requestId: req.id,
+          itemType: "jackets",
+          actor: "Coordinator Test",
+        },
+        tableName
+      )
+    ).rejects.toThrow(/CONFLICT:/);
+
+    // Final invariant verification across all items
+    snap = await listLiveDashboardData(tableName);
+    for (const inv of snap.inventory.filter(
+      (i) => i.collectionPointId === cp.id
+    )) {
+      assertInventoryInvariant(inv);
+    }
+    for (const line of snap.requests.find((r) => r.id === req.id)!.items) {
+      assertRequestLineInvariant(line);
+    }
   }, 45_000);
 });
