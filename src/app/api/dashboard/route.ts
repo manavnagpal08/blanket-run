@@ -29,6 +29,7 @@ export async function GET(request: Request) {
     return NextResponse.json({
       dataSource: "dynamodb",
       viewerRole: user.role,
+      viewerSubject: user.sub,
       ...data,
       rankedCoverage,
     });

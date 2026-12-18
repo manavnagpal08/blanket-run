@@ -26,6 +26,7 @@ During winter, volunteer groups collect blankets and jackets at collection point
 3. **Atomic Claims & Delivery Lifecycle (`TransactWriteItems`)**
    - Reserves both collection-point inventory (`available >= qty`) and shelter demand (`outstanding >= qty`) in a single conditional DynamoDB transaction.
    - Enforces SHA-256 idempotency keys (bounded retry on concurrent `TransactionConflict`; replays identical requests once and rejects changed payloads with `409 Conflict`).
+   - Reuses a pending claim key across retries and reloads in the same browser tab; if browser storage is unavailable, the key persists only until that page is closed. Reservation is disabled when the live dashboard cannot be refreshed.
    - Enforces conditional status transitions: `CLAIMED → PICKED_UP → DELIVERED` and `CLAIMED → CANCELLED`.
 4. **Changed-Need-During-Delivery**
    - Allows coordinators to propose updated requested quantities (including `0`).

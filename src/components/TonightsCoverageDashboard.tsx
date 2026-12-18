@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { rankTonightsCoverage } from "@/lib/coverage";
+import { claimAttemptSlot, getClaimAttemptId } from "@/lib/claim-attempt";
+import { toLocalDateTimeInput } from "@/lib/datetime";
 import {
   SAMPLE_CLAIMS,
   SAMPLE_COLLECTION_POINTS,
@@ -47,8 +49,10 @@ function formatDateTime(iso: string, timeZone: string): string {
 
 export function TonightsCoverageDashboard() {
   const receiptOperationIds = useRef<Record<string, string>>({});
+  const claimOperationIds = useRef<Record<string, string>>({});
   const [mode, setMode] = useState<DataMode>("live");
   const [viewerRole, setViewerRole] = useState<"coordinator" | "volunteer" | null>(null);
+  const [viewerSubject, setViewerSubject] = useState<string | null>(null);
   const [showManagePanel, setShowManagePanel] = useState(false);
   const [selectedPointByReq, setSelectedPointByReq] = useState<
     Record<string, string>
@@ -60,6 +64,7 @@ export function TonightsCoverageDashboard() {
 
   // Live DynamoDB state
   const [liveLoading, setLiveLoading] = useState(true);
+  const [liveDataFresh, setLiveDataFresh] = useState(false);
   const [liveError, setLiveError] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [livePoints, setLivePoints] = useState<CollectionPoint[]>([]);
@@ -67,7 +72,6 @@ export function TonightsCoverageDashboard() {
   const [liveShelters, setLiveShelters] = useState<Shelter[]>([]);
   const [liveRequests, setLiveRequests] = useState<ShelterRequest[]>([]);
   const [liveClaims, setLiveClaims] = useState<Claim[]>([]);
-  const [volunteerLabel, setVolunteerLabel] = useState("Volunteer (Local Demo)");
   const [needAdjustItemByReq, setNeedAdjustItemByReq] = useState<
     Record<string, ItemType>
   >({});
@@ -89,7 +93,7 @@ export function TonightsCoverageDashboard() {
   const [reqPriority, setReqPriority] = useState<RequestPriority>("urgent");
   const [reqNeededBy, setReqNeededBy] = useState(() => {
     const d = new Date(Date.now() + 4 * 60 * 60 * 1000);
-    return d.toISOString().slice(0, 16);
+    return toLocalDateTimeInput(d);
   });
   const [reqBlankets, setReqBlankets] = useState("20");
   const [reqJackets, setReqJackets] = useState("10");
@@ -97,6 +101,7 @@ export function TonightsCoverageDashboard() {
 
   const fetchLiveDashboard = useCallback(async () => {
     setLiveLoading(true);
+    setLiveDataFresh(false);
     setLiveError(null);
     try {
       const res = await fetch("/api/dashboard", { cache: "no-store" });
@@ -110,6 +115,8 @@ export function TonightsCoverageDashboard() {
       setLiveRequests(data.requests ?? []);
       setLiveClaims(data.claims ?? []);
       setViewerRole(data.viewerRole === "coordinator" || data.viewerRole === "volunteer" ? data.viewerRole : null);
+      setViewerSubject(typeof data.viewerSubject === "string" ? data.viewerSubject : null);
+      setLiveDataFresh(true);
 
       if (data.collectionPoints?.length && !invCpId) {
         setInvCpId(data.collectionPoints[0].id);
@@ -354,21 +361,27 @@ export function TonightsCoverageDashboard() {
     requestId: string;
     lines: ClaimLine[];
   }) {
-    if (params.lines.length === 0) return;
-    const idempotencyKey =
-      typeof crypto !== "undefined" && crypto.randomUUID
-        ? crypto.randomUUID()
-        : `claim-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    if (params.lines.length === 0 || !viewerSubject) return;
+    const slot = claimAttemptSlot({ ...params, viewerSubject });
+    const createId = () => crypto.randomUUID();
+    let idempotencyKey: string;
+    try {
+      idempotencyKey = getClaimAttemptId(window.sessionStorage, slot, createId);
+    } catch {
+      idempotencyKey = claimOperationIds.current[slot] ?? createId();
+      claimOperationIds.current[slot] = idempotencyKey;
+    }
 
     const res = await postJson("/api/claims", {
       collectionPointId: params.collectionPointId,
       shelterId: params.shelterId,
       requestId: params.requestId,
-      volunteerLabel: volunteerLabel.trim() || "Volunteer (Local Demo)",
       idempotencyKey,
       lines: params.lines,
     });
     if (res?.claim) {
+      try { window.sessionStorage.removeItem(slot); } catch { /* storage unavailable */ }
+      delete claimOperationIds.current[slot];
       const summary = (res.claim.lines as ClaimLine[])
         .map((l) => `${l.quantity} ${l.itemType}`)
         .join(", ");
@@ -386,7 +399,6 @@ export function TonightsCoverageDashboard() {
   ) {
     const res = await postJson(`/api/claims/${claimId}/transition`, {
       targetStatus,
-      actor: volunteerLabel.trim() || "Coordinator (Local Demo)",
     });
     if (res?.claim) {
       setActionMessage(`Claim updated to ${res.claim.status} in DynamoDB.`);
@@ -1275,19 +1287,9 @@ export function TonightsCoverageDashboard() {
                       {mode === "live" &&
                         activeCoverage.totalCoveredUnits > 0 && (
                           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-stone-200 pt-3">
-                            <input
-                              type="text"
-                              aria-label="Volunteer label for claim"
-                              placeholder="Volunteer label"
-                              value={volunteerLabel}
-                              onChange={(e) =>
-                                setVolunteerLabel(e.target.value)
-                              }
-                              className={`rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs ${focusRing}`}
-                            />
                             <button
                               type="button"
-                              disabled={submitting}
+                              disabled={submitting || !liveDataFresh || !viewerSubject}
                               onClick={() =>
                                 void handleClaimCoverage({
                                   collectionPointId:

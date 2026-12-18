@@ -735,12 +735,10 @@ export async function createAtomicClaim(
           ? (err as { CancellationReasons: Array<{ Code?: string }> }).CancellationReasons
           : [];
 
-      // Check if idempotency race occurred (ConditionalCheckFailed on idempotency Put,
-      // or TransactionConflict on any overlapping item while same-key tx was committing)
-      if (
-        reasons[1]?.Code === "ConditionalCheckFailed" ||
-        reasons.some((r) => r?.Code === "TransactionConflict")
-      ) {
+      // A competing same-key transaction can make an inventory condition fail,
+      // even when DynamoDB does not report the idempotency item as the cause.
+      // Check for its committed record before classifying any cancellation.
+      {
         const resolved = await resolveExistingIdempotentClaim(
           doc,
           tableName,
@@ -775,7 +773,7 @@ export async function createAtomicClaim(
       }
 
       throw new Error(
-        "CONFLICT: Available stock or outstanding shelter demand changed concurrently. Refresh and try again; no quantities were modified."
+        "CONFLICT: Available stock or shelter demand may have changed. Refresh and retry using the same claim attempt."
       );
     }
     throw err;
