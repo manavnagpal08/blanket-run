@@ -33,7 +33,12 @@ import type {
   ShelterRequest,
 } from "@/lib/types";
 
+import { AwsInspectorRail, type OperationTraceEntry } from "./AwsInspectorRail";
+import { CoverageVisualBar } from "./CoverageVisualBar";
+import { AlertIcon, ClockIcon, DatabaseIcon, PackageIcon, ShieldIcon, TruckIcon } from "./Icons";
+
 type DataMode = "live" | "sample";
+type WorkspaceTab = "coverage" | "runs" | "exceptions" | "points" | "audit";
 
 interface AuthUserView {
   userId: string;
@@ -81,7 +86,9 @@ function formatDateTime(iso: string, timeZone: string): string {
 export function TonightsCoverageDashboard() {
   const receiptOperationIds = useRef<Record<string, string>>({});
   const claimOperationIds = useRef<Record<string, string>>({});
-  const [mode, setMode] = useState<DataMode>("live");
+  const [mode, setMode] = useState<DataMode>("sample");
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("coverage");
+  const [traces, setTraces] = useState<OperationTraceEntry[]>([]);
   const [authUser, setAuthUser] = useState<AuthUserView | null>(null);
   const [loginEmail, setLoginEmail] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
@@ -99,6 +106,23 @@ export function TonightsCoverageDashboard() {
   // Sample mode state
   const [sampleRequests, setSampleRequests] =
     useState<ShelterRequest[]>(SAMPLE_REQUESTS);
+  const [sampleInventory, setSampleInventory] =
+    useState<InventoryRecord[]>(SAMPLE_INVENTORY);
+  const [sampleClaims, setSampleClaims] = useState<Claim[]>(SAMPLE_CLAIMS);
+
+  const addTrace = useCallback(
+    (entry: Omit<OperationTraceEntry, "id" | "at">) => {
+      setTraces((prev) => [
+        {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          at: new Date().toISOString(),
+          ...entry,
+        },
+        ...prev.slice(0, 24),
+      ]);
+    },
+    []
+  );
 
   // Live DynamoDB state
   const [liveLoading, setLiveLoading] = useState(true);
@@ -151,10 +175,19 @@ export function TonightsCoverageDashboard() {
     setLiveLoading(true);
     setLiveDataFresh(false);
     setLiveError(null);
+    const t0 = performance.now();
     try {
       const res = await fetch("/api/dashboard", { cache: "no-store" });
       const data = await res.json();
+      const durationMs = Math.round(performance.now() - t0);
       if (res.status === 401) {
+        addTrace({
+          method: "GET",
+          path: "/api/dashboard",
+          status: 401,
+          summary: "Unauthenticated — Cognito session required for Live AWS",
+          durationMs,
+        });
         setAuthUser(null);
         setViewerRole(null);
         setViewerSubject(null);
@@ -167,8 +200,22 @@ export function TonightsCoverageDashboard() {
         return;
       }
       if (!res.ok) {
+        addTrace({
+          method: "GET",
+          path: "/api/dashboard",
+          status: res.status,
+          summary: data.error || "Dashboard fetch failed",
+          durationMs,
+        });
         throw new Error(data.error || "Failed to load DynamoDB data");
       }
+      addTrace({
+        method: "GET",
+        path: "/api/dashboard",
+        status: 200,
+        summary: `Synced ${(data.requests ?? []).length} requests, ${(data.claims ?? []).length} claims from DynamoDB`,
+        durationMs,
+      });
       setLivePoints(data.collectionPoints ?? []);
       setLiveInventory(data.inventory ?? []);
       setLiveShelters(data.shelters ?? []);
@@ -204,6 +251,27 @@ export function TonightsCoverageDashboard() {
   }, [invCpId, reqShelterId]);
 
   useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const res = await fetch("/api/auth/me", { cache: "no-store" });
+        const data = await res.json();
+        if (active && data?.user) {
+          setAuthUser(data.user);
+          setViewerRole(data.user.role);
+          setViewerSubject(data.user.userId);
+          setMode("live");
+        }
+      } catch {
+        // Stay in Sample Sandbox if /api/auth/me is unreachable
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
     if (mode === "live") {
       void fetchLiveDashboard();
     }
@@ -212,7 +280,7 @@ export function TonightsCoverageDashboard() {
   const activeCollectionPoints =
     mode === "sample" ? SAMPLE_COLLECTION_POINTS : livePoints;
   const activeInventory =
-    mode === "sample" ? SAMPLE_INVENTORY : liveInventory;
+    mode === "sample" ? sampleInventory : liveInventory;
   const activeShelters = mode === "sample" ? SAMPLE_SHELTERS : liveShelters;
   const activeRequests = mode === "sample" ? sampleRequests : liveRequests;
   useEffect(() => {
@@ -309,6 +377,7 @@ export function TonightsCoverageDashboard() {
     setSubmitting(true);
     setLiveError(null);
     setActionMessage(null);
+    const t0 = performance.now();
     try {
       const csrf = getCsrfTokenFromCookie();
       const res = await fetch(url, {
@@ -320,6 +389,16 @@ export function TonightsCoverageDashboard() {
         body: JSON.stringify(body),
       });
       const data = await res.json();
+      const durationMs = Math.round(performance.now() - t0);
+      addTrace({
+        method: "POST",
+        path: url,
+        status: res.status,
+        summary: res.ok
+          ? "Committed to DynamoDB"
+          : data.error || "Request rejected",
+        durationMs,
+      });
       if (!res.ok) {
         const detail = data.details?.[0]?.message;
         if (res.status === 409) {
@@ -447,13 +526,105 @@ export function TonightsCoverageDashboard() {
     }
   }
 
+  function handleSimulateSampleConflict() {
+    setLiveError(
+      "Simulated 409 Conflict: Competing claim rejected by DynamoDB ConditionExpression (available >= qty) with zero partial writes."
+    );
+    addTrace({
+      method: "SIM",
+      path: "/api/claims",
+      status: 409,
+      summary: "ConditionalCheckFailedException: stock reserved concurrently by another volunteer",
+      durationMs: 38,
+    });
+  }
+
+  function handleResetSample() {
+    setSampleRequests(SAMPLE_REQUESTS);
+    setSampleInventory(SAMPLE_INVENTORY);
+    setSampleClaims(SAMPLE_CLAIMS);
+    setLiveError(null);
+    setActionMessage("Sample sandbox reset to initial fictional scenario.");
+    addTrace({
+      method: "SIM",
+      path: "/sample/reset",
+      status: 200,
+      summary: "Reset in-memory fictional scenario",
+      durationMs: 4,
+    });
+  }
+
   async function handleClaimCoverage(params: {
     collectionPointId: string;
     shelterId: string;
     requestId: string;
     lines: ClaimLine[];
   }) {
-    if (params.lines.length === 0 || !viewerSubject || !ensureRecentSnapshot()) return;
+    if (params.lines.length === 0) return;
+
+    if (mode === "sample") {
+      setLiveError(null);
+      const claimId = `claim-sample-${Date.now()}`;
+      const nowIso = SAMPLE_NOW_ISO;
+      setSampleInventory((prev) =>
+        prev.map((inv) => {
+          if (inv.collectionPointId !== params.collectionPointId) return inv;
+          const line = params.lines.find((l) => l.itemType === inv.itemType);
+          if (!line) return inv;
+          return {
+            ...inv,
+            available: Math.max(0, inv.available - line.quantity),
+            reserved: inv.reserved + line.quantity,
+            updatedAt: nowIso,
+          };
+        })
+      );
+      setSampleRequests((prev) =>
+        prev.map((req) => {
+          if (req.id !== params.requestId) return req;
+          return {
+            ...req,
+            items: req.items.map((item) => {
+              const line = params.lines.find((l) => l.itemType === item.itemType);
+              if (!line) return item;
+              return { ...item, reserved: item.reserved + line.quantity };
+            }),
+            updatedAt: nowIso,
+          };
+        })
+      );
+      setSampleClaims((prev) => [
+        {
+          id: claimId,
+          collectionPointId: params.collectionPointId,
+          shelterId: params.shelterId,
+          requestId: params.requestId,
+          volunteerLabel: "Volunteer Sandbox (Sample)",
+          status: "CLAIMED",
+          lines: params.lines,
+          idempotencyKey: `sample-${Date.now()}`,
+          statusHistory: [
+            { status: "CLAIMED", at: nowIso, actor: "Volunteer Sandbox (Sample)" },
+          ],
+          isSample: true,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        ...prev,
+      ]);
+      const summary = params.lines.map((l) => `${l.quantity} ${l.itemType}`).join(", ");
+      setActionMessage(`Sample sandbox: reserved ${summary} (in-memory only).`);
+      addTrace({
+        method: "SIM",
+        path: "/api/claims",
+        status: 201,
+        summary: `Simulated atomic reservation: ${summary}`,
+        durationMs: 12,
+      });
+      return;
+    }
+
+    if (!viewerSubject || !ensureRecentSnapshot()) return;
     const slot = claimAttemptSlot({ ...params, viewerSubject });
     const createId = () => crypto.randomUUID();
     let idempotencyKey: string;
@@ -489,6 +660,68 @@ export function TonightsCoverageDashboard() {
     claimId: string,
     targetStatus: Exclude<ClaimStatus, "CLAIMED">
   ) {
+    if (mode === "sample") {
+      const target = sampleClaims.find((c) => c.id === claimId);
+      if (!target) return;
+      const nowIso = SAMPLE_NOW_ISO;
+      if (targetStatus === "DELIVERED" || targetStatus === "CANCELLED") {
+        setSampleInventory((prev) =>
+          prev.map((inv) => {
+            if (inv.collectionPointId !== target.collectionPointId) return inv;
+            const line = target.lines.find((l) => l.itemType === inv.itemType);
+            if (!line) return inv;
+            return targetStatus === "DELIVERED"
+              ? {
+                  ...inv,
+                  reserved: Math.max(0, inv.reserved - line.quantity),
+                  delivered: inv.delivered + line.quantity,
+                }
+              : {
+                  ...inv,
+                  available: inv.available + line.quantity,
+                  reserved: Math.max(0, inv.reserved - line.quantity),
+                };
+          })
+        );
+        setSampleRequests((prev) =>
+          prev.map((req) => {
+            if (req.id !== target.requestId) return req;
+            return {
+              ...req,
+              items: req.items.map((item) => {
+                const line = target.lines.find((l) => l.itemType === item.itemType);
+                if (!line) return item;
+                return targetStatus === "DELIVERED"
+                  ? {
+                      ...item,
+                      reserved: Math.max(0, item.reserved - line.quantity),
+                      fulfilled: item.fulfilled + line.quantity,
+                    }
+                  : {
+                      ...item,
+                      reserved: Math.max(0, item.reserved - line.quantity),
+                    };
+              }),
+            };
+          })
+        );
+      }
+      setSampleClaims((prev) =>
+        prev.map((c) =>
+          c.id === claimId ? { ...c, status: targetStatus, updatedAt: nowIso } : c
+        )
+      );
+      setActionMessage(`Sample sandbox: claim updated to ${targetStatus}.`);
+      addTrace({
+        method: "SIM",
+        path: `/api/claims/${claimId.slice(0, 10)}/transition`,
+        status: 200,
+        summary: `Simulated transition -> ${targetStatus}`,
+        durationMs: 9,
+      });
+      return;
+    }
+
     const ack = ackLabelByClaim[claimId]?.trim();
     const res = await postJson(`/api/claims/${claimId}/transition`, {
       targetStatus,
@@ -726,7 +959,9 @@ export function TonightsCoverageDashboard() {
         </div>
       </nav>
 
-      <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6 lg:px-8">
+      <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <div className="min-w-0 lg:col-span-8">
         {/* Data Source Context Notice */}
         {mode === "sample" ? (
           <div
@@ -822,7 +1057,7 @@ export function TonightsCoverageDashboard() {
         )}
 
         {/* Inline Feedback Banners */}
-        {liveError && mode === "live" && (
+        {liveError && (
           <div
             role="alert"
             className="mb-5 flex items-start justify-between gap-3 rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 text-sm text-rose-950"
@@ -842,7 +1077,7 @@ export function TonightsCoverageDashboard() {
           </div>
         )}
 
-        {actionMessage && mode === "live" && (
+        {actionMessage && (
           <div
             role="status"
             aria-live="polite"
@@ -864,10 +1099,87 @@ export function TonightsCoverageDashboard() {
         )}
 
         {/* Header */}
-        <header className="dashboard-intro mb-6 overflow-hidden rounded-3xl border border-emerald-900/10 px-5 py-7 sm:px-7 sm:py-8">
-          <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-emerald-800">Winter relief workspace</p>
-          <h1 className="display-heading text-3xl font-bold text-stone-900 sm:text-4xl">Tonight&apos;s Coverage</h1>
-          <p className="mt-3 max-w-xl text-sm leading-6 text-stone-700">See what shelters need, reserve available supplies, and keep every delivery on track.</p>
+        <header className="dashboard-intro mb-6 overflow-hidden rounded-3xl border border-emerald-900/10 px-5 py-6 sm:px-7">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.16em] text-emerald-800">
+                <ShieldIcon className="h-3.5 w-3.5" />
+                Winter relief command center
+              </p>
+              <h1 className="display-heading text-3xl font-bold text-stone-900 sm:text-4xl">
+                Tonight&apos;s Coverage
+              </h1>
+              <p className="mt-2 max-w-xl text-sm leading-6 text-stone-700">
+                Prioritized shelter needs, atomic stock reservations, and live exception resolution.
+              </p>
+            </div>
+            <div className="no-print flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab("coverage")}
+                className={`btn-tactile inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold ${focusRing} ${
+                  activeTab === "coverage"
+                    ? "bg-stone-900 text-white"
+                    : "border border-stone-200 bg-white text-stone-700 hover:bg-stone-50"
+                }`}
+              >
+                <ClockIcon className="h-3.5 w-3.5" />
+                Coverage ({rankedItems.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("runs")}
+                className={`btn-tactile inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold ${focusRing} ${
+                  activeTab === "runs"
+                    ? "bg-stone-900 text-white"
+                    : "border border-stone-200 bg-white text-stone-700 hover:bg-stone-50"
+                }`}
+              >
+                <TruckIcon className="h-3.5 w-3.5" />
+                Runs ({mode === "sample" ? sampleClaims.length : liveClaims.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("points")}
+                className={`btn-tactile inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold ${focusRing} ${
+                  activeTab === "points"
+                    ? "bg-stone-900 text-white"
+                    : "border border-stone-200 bg-white text-stone-700 hover:bg-stone-50"
+                }`}
+              >
+                <PackageIcon className="h-3.5 w-3.5" />
+                Points ({activeCollectionPoints.length})
+              </button>
+              {mode === "live" && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("exceptions")}
+                  className={`btn-tactile inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold ${focusRing} ${
+                    activeTab === "exceptions"
+                      ? "bg-amber-700 text-white"
+                      : "border border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                  }`}
+                >
+                  <AlertIcon className="h-3.5 w-3.5" />
+                  Exceptions ({exceptionQueueItems.length})
+                </button>
+              )}
+              {mode === "live" && viewerRole === "coordinator" && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("audit")}
+                  className={`btn-tactile inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold ${focusRing} ${
+                    activeTab === "audit"
+                      ? "bg-stone-900 text-white"
+                      : "border border-stone-200 bg-white text-stone-700 hover:bg-stone-50"
+                  }`}
+                >
+                  <DatabaseIcon className="h-3.5 w-3.5" />
+                  Audit ({auditEvents.length})
+                </button>
+              )}
+            </div>
+          </div>
         </header>
 
         {/* Summary Strip: Available, Reserved, Delivered, Outstanding kept distinct */}
@@ -926,7 +1238,7 @@ export function TonightsCoverageDashboard() {
         </section>
 
         {/* Collection Points & Stock Levels */}
-        {activeCollectionPoints.length > 0 && (
+        {activeTab === "points" && activeCollectionPoints.length > 0 && (
           <section aria-label="Collection points inventory" className="mb-8">
             <div className="flex items-baseline justify-between gap-2">
               <h2 className="text-sm font-bold uppercase tracking-wider text-stone-600">
@@ -1237,7 +1549,10 @@ export function TonightsCoverageDashboard() {
         )}
 
         {/* Coordinator Exception Queue (Live Mode) */}
-        {mode === "live" && viewerRole === "coordinator" && (
+        {mode === "live" &&
+          viewerRole === "coordinator" &&
+          (activeTab === "exceptions" ||
+            (activeTab === "coverage" && exceptionQueueItems.length > 0)) && (
           <section
             aria-label="Coordinator Exception Queue"
             className="mb-8 rounded-2xl border border-amber-200/90 bg-white p-5 shadow-xs"
@@ -1423,6 +1738,7 @@ export function TonightsCoverageDashboard() {
         )}
 
         {/* Ranked Shelter Requests */}
+        {activeTab === "coverage" && (
         <section aria-label="Ranked shelter requests" className="space-y-5">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="text-lg font-semibold tracking-tight text-stone-900">
@@ -1566,37 +1882,11 @@ export function TonightsCoverageDashboard() {
                 </div>
 
                 {/* Fulfillment Progress Bar */}
-                {item.totals.requested > 0 && (() => {
-                  const delPct = Math.round(
-                    (item.totals.fulfilled / item.totals.requested) * 100
-                  );
-                  const resPct = Math.round(
-                    (item.totals.reserved / item.totals.requested) * 100
-                  );
-                  return (
-                    <div className="mt-3">
-                      <div className="flex justify-between text-[11px] text-stone-500">
-                        <span>Coverage progress</span>
-                        <span className="tabular-nums">
-                          {delPct}% delivered · {resPct}% reserved
-                        </span>
-                      </div>
-                      <div
-                        aria-hidden="true"
-                        className="mt-1 flex h-2 w-full overflow-hidden rounded-full bg-stone-100"
-                      >
-                        <div
-                          className="bg-emerald-600"
-                          style={{ width: `${delPct}%` }}
-                        />
-                        <div
-                          className="bg-amber-400"
-                          style={{ width: `${resPct}%` }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })()}
+                <CoverageVisualBar
+                  requested={item.totals.requested}
+                  reserved={item.totals.reserved}
+                  fulfilled={item.totals.fulfilled}
+                />
 
                 {/* Collection Point Selector & Coverage Math */}
                 <div className="mt-4 rounded-xl border border-stone-200 bg-stone-50/70 p-4">
@@ -1718,8 +2008,7 @@ export function TonightsCoverageDashboard() {
                         );
                       })()}
 
-                      {mode === "live" &&
-                        activeCoverage.totalCoveredUnits > 0 && (() => {
+                      {activeCoverage.totalCoveredUnits > 0 && (() => {
                           const reqCustom = customClaimQty[item.request.id] ?? {};
                           const customLines = activeCoverage.items
                             .filter((l) => l.suggestedCover > 0)
@@ -1733,6 +2022,10 @@ export function TonightsCoverageDashboard() {
                             })
                             .filter((l) => l.quantity > 0);
                           const customTotal = customLines.reduce((s, l) => s + l.quantity, 0);
+                          const reserveDisabled =
+                            mode === "live"
+                              ? submitting || !snapshotRecent || !viewerSubject || customTotal === 0
+                              : customTotal === 0;
 
                           return (
                             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-stone-200 pt-3">
@@ -1772,12 +2065,7 @@ export function TonightsCoverageDashboard() {
                               </div>
                               <button
                                 type="button"
-                                disabled={
-                                  submitting ||
-                                  !snapshotRecent ||
-                                  !viewerSubject ||
-                                  customTotal === 0
-                                }
+                                disabled={reserveDisabled}
                                 onClick={() =>
                                   void handleClaimCoverage({
                                     collectionPointId:
@@ -1792,7 +2080,9 @@ export function TonightsCoverageDashboard() {
                                 }
                                 className={`btn-tactile rounded-xl bg-emerald-800 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-900 disabled:opacity-50 ${focusRing}`}
                               >
-                                Reserve Pickup ({customTotal} units)
+                                {mode === "sample"
+                                  ? `Simulate Reserve (${customTotal} units)`
+                                  : `Reserve Pickup (${customTotal} units)`}
                               </button>
                             </div>
                           );
@@ -1898,9 +2188,10 @@ export function TonightsCoverageDashboard() {
             );
           })}
         </section>
+        )}
 
         {/* Live Claims & Delivery Transitions */}
-        {mode === "live" && (() => {
+        {mode === "live" && activeTab === "runs" && (() => {
           const activeClaims = liveClaims.filter(
             (c) => c.status === "CLAIMED" || c.status === "PICKED_UP"
           );
@@ -2166,7 +2457,10 @@ export function TonightsCoverageDashboard() {
         })()}
 
         {/* Coordinator Audit Log */}
-        {mode === "live" && viewerRole === "coordinator" && auditEvents.length > 0 && (
+        {mode === "live" &&
+          viewerRole === "coordinator" &&
+          activeTab === "audit" &&
+          auditEvents.length > 0 && (
           <section aria-label="Audit history" className="mt-10">
             <h2 className="text-lg font-semibold tracking-tight text-stone-900">
               Protected Audit History ({auditEvents.length})
@@ -2198,40 +2492,89 @@ export function TonightsCoverageDashboard() {
           </section>
         )}
 
-        {/* Sample Claims Preview */}
-        {mode === "sample" && (
+        {/* Sample Claims Interactive Sandbox */}
+        {mode === "sample" && activeTab === "runs" && (
           <section aria-label="Sample active pickups" className="mt-10">
             <h2 className="text-lg font-semibold tracking-tight text-stone-900">
-              Active Volunteer Pickups (Sample)
+              Interactive Volunteer Runs (Sample Sandbox · {sampleClaims.length})
             </h2>
             <p className="mt-1 text-xs text-stone-500">
-              Fictional sample pickups. Switch to <strong>Live AWS</strong> to
-              test real DynamoDB claims and delivery transitions.
+              In-memory fictional simulation—test Pick Up, Deliver, and Cancel here, or sign in to Live AWS for real DynamoDB persistence.
             </p>
             <div className="mt-3 grid gap-3 sm:grid-cols-2">
-              {SAMPLE_CLAIMS.map((claim) => (
+              {sampleClaims.map((claim) => (
                 <div
                   key={claim.id}
-                  className="rounded-2xl border border-stone-200 bg-white p-4 text-xs shadow-xs"
+                  className="dashboard-card rounded-2xl border border-stone-200 bg-white p-4 text-xs shadow-xs"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-stone-900">
                       {claim.volunteerLabel}
                     </span>
-                    <span className="rounded-full bg-amber-100 px-2.5 py-0.5 font-semibold text-amber-900">
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 font-semibold ${
+                        claim.status === "DELIVERED"
+                          ? "bg-emerald-100 text-emerald-900"
+                          : claim.status === "CANCELLED"
+                            ? "bg-stone-200 text-stone-700"
+                            : "bg-amber-100 text-amber-900"
+                      }`}
+                    >
                       {claim.status}
                     </span>
                   </div>
-                  <p className="tabular-nums mt-1.5 text-stone-600">
+                  <p className="tabular-nums mt-1.5 font-medium text-stone-700">
                     {claim.lines
                       .map((l) => `${l.quantity} ${l.itemType}`)
                       .join(" · ")}
                   </p>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {claim.status === "CLAIMED" && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleTransitionClaim(claim.id, "PICKED_UP")}
+                          className={`btn-tactile rounded-xl bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-stone-800 ${focusRing}`}
+                        >
+                          Mark Picked Up
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleTransitionClaim(claim.id, "CANCELLED")}
+                          className={`btn-tactile rounded-xl border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 ${focusRing}`}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    )}
+                    {claim.status === "PICKED_UP" && (
+                      <button
+                        type="button"
+                        onClick={() => void handleTransitionClaim(claim.id, "DELIVERED")}
+                        className={`btn-tactile rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 ${focusRing}`}
+                      >
+                        Record Delivery
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
           </section>
         )}
+          </div>
+
+          <div className="lg:col-span-4">
+            <AwsInspectorRail
+              mode={mode}
+              authUser={authUser}
+              traces={traces}
+              onSimulateConflict={handleSimulateSampleConflict}
+              onResetSample={handleResetSample}
+              onSwitchToLive={() => setMode("live")}
+            />
+          </div>
+        </div>
       </div>
     </div>
   );

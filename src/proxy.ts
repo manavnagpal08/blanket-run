@@ -13,6 +13,26 @@ export async function proxy(request: NextRequest) {
   if (!localOrigin || (!process.env.PUBLIC_HTTPS_ORIGIN && !["localhost", "127.0.0.1", "[::1]", "::1"].includes(hostname))) {
     return new NextResponse("Local demo only", { status: 403 });
   }
+
+  // When Cognito + SESSION_SECRET are active (and not running legacy LOCAL_DEMO_PASSWORD mode),
+  // allow page routes to render the Cognito Sign-In / Sample UI while API routes enforce requireAuth().
+  const cognitoActive = Boolean(
+    process.env.COGNITO_USER_POOL_ID && process.env.SESSION_SECRET && !configured
+  );
+  if (cognitoActive) {
+    const reqOrigin = request.headers.get("origin");
+    if (
+      !["GET", "HEAD", "OPTIONS"].includes(request.method) &&
+      reqOrigin &&
+      reqOrigin !== localOrigin
+    ) {
+      return new NextResponse("Invalid origin", { status: 403 });
+    }
+    const response = NextResponse.next();
+    response.headers.set("Cache-Control", "no-store");
+    return response;
+  }
+
   if (!configured || configured.length < 24) {
     return new NextResponse("Set LOCAL_DEMO_PASSWORD to at least 24 characters before starting the local demo.", { status: 503 });
   }

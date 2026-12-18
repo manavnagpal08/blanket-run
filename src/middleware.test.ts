@@ -7,9 +7,14 @@ import { sessionActive } from "@/lib/security/session-store";
 
 describe("local demo gate", () => {
   const password = "a-strong-demo-password-12345";
-  afterEach(() => { delete process.env.LOCAL_DEMO_PASSWORD; });
+  const savedPoolId = process.env.COGNITO_USER_POOL_ID;
+  afterEach(() => {
+    delete process.env.LOCAL_DEMO_PASSWORD;
+    if (savedPoolId) process.env.COGNITO_USER_POOL_ID = savedPoolId;
+  });
   it("fails closed when unconfigured and rejects non-loopback hosts", async () => {
     delete process.env.LOCAL_DEMO_PASSWORD;
+    delete process.env.COGNITO_USER_POOL_ID;
     expect((await middleware(new NextRequest("http://localhost:3000/api/dashboard"))).status).toBe(503);
     process.env.LOCAL_DEMO_PASSWORD = password;
     expect((await middleware(new NextRequest("http://evil.example/api/dashboard"))).status).toBe(403);
