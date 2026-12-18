@@ -68,6 +68,19 @@ body {
   }
 }
 
+.dashboard-intro {
+  background: linear-gradient(135deg, #ffffff 0%, #f0f7f3 60%, #faf6ee 100%);
+  box-shadow: 0 1px 3px rgba(24, 24, 27, 0.04);
+}
+
+.dashboard-card {
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.dashboard-card:hover {
+  border-color: rgba(20, 83, 45, 0.22);
+}
+
 @media print {
   body {
     background-color: #ffffff !important;

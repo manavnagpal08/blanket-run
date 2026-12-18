@@ -925,6 +925,65 @@ export function TonightsCoverageDashboard() {
           </div>
         </section>
 
+        {/* Collection Points & Stock Levels */}
+        {activeCollectionPoints.length > 0 && (
+          <section aria-label="Collection points inventory" className="mb-8">
+            <div className="flex items-baseline justify-between gap-2">
+              <h2 className="text-sm font-bold uppercase tracking-wider text-stone-600">
+                Collection Points ({activeCollectionPoints.length})
+              </h2>
+              <span className="text-xs text-stone-500">
+                Live stock per point
+              </span>
+            </div>
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {activeCollectionPoints.map((cp) => {
+                const cpInv = activeInventory.filter(
+                  (i) => i.collectionPointId === cp.id
+                );
+                const blankets = cpInv.find((i) => i.itemType === "blankets");
+                const jackets = cpInv.find((i) => i.itemType === "jackets");
+                return (
+                  <div
+                    key={cp.id}
+                    className="dashboard-card rounded-2xl border border-stone-200/90 bg-white p-4 text-xs shadow-xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-bold text-stone-900">
+                          {cp.name}
+                        </p>
+                        <p className="text-stone-500">{cp.areaLabel}</p>
+                      </div>
+                      <span className="tabular-nums rounded-full bg-emerald-50 px-2.5 py-0.5 font-semibold text-emerald-900">
+                        {(blankets?.available ?? 0) + (jackets?.available ?? 0)} avail
+                      </span>
+                    </div>
+                    <div className="tabular-nums mt-3 grid grid-cols-2 gap-2 text-[11px]">
+                      <div className="rounded-lg bg-stone-50 px-2.5 py-1.5">
+                        <span className="font-semibold text-stone-800">Blankets:</span>{" "}
+                        {blankets?.available ?? 0} avail · {blankets?.reserved ?? 0} res ·{" "}
+                        {blankets?.delivered ?? 0} del
+                        {blankets?.conditionNote && (
+                          <p className="mt-0.5 text-stone-500">{blankets.conditionNote}</p>
+                        )}
+                      </div>
+                      <div className="rounded-lg bg-stone-50 px-2.5 py-1.5">
+                        <span className="font-semibold text-stone-800">Jackets:</span>{" "}
+                        {jackets?.available ?? 0} avail · {jackets?.reserved ?? 0} res ·{" "}
+                        {jackets?.delivered ?? 0} del
+                        {jackets?.conditionNote && (
+                          <p className="mt-0.5 text-stone-500">{jackets.conditionNote}</p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
         {/* Collapsible Live Coordinator Forms */}
         {mode === "live" && viewerRole === "coordinator" && showManagePanel && (
           <section
@@ -1505,6 +1564,39 @@ export function TonightsCoverageDashboard() {
                     </p>
                   </div>
                 </div>
+
+                {/* Fulfillment Progress Bar */}
+                {item.totals.requested > 0 && (() => {
+                  const delPct = Math.round(
+                    (item.totals.fulfilled / item.totals.requested) * 100
+                  );
+                  const resPct = Math.round(
+                    (item.totals.reserved / item.totals.requested) * 100
+                  );
+                  return (
+                    <div className="mt-3">
+                      <div className="flex justify-between text-[11px] text-stone-500">
+                        <span>Coverage progress</span>
+                        <span className="tabular-nums">
+                          {delPct}% delivered · {resPct}% reserved
+                        </span>
+                      </div>
+                      <div
+                        aria-hidden="true"
+                        className="mt-1 flex h-2 w-full overflow-hidden rounded-full bg-stone-100"
+                      >
+                        <div
+                          className="bg-emerald-600"
+                          style={{ width: `${delPct}%` }}
+                        />
+                        <div
+                          className="bg-amber-400"
+                          style={{ width: `${resPct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Collection Point Selector & Coverage Math */}
                 <div className="mt-4 rounded-xl border border-stone-200 bg-stone-50/70 p-4">
