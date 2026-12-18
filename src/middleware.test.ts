@@ -24,7 +24,7 @@ describe("local demo gate", () => {
   it("accepts a signed unexpired session and rejects tampered and expired sessions", async () => {
     process.env.LOCAL_DEMO_PASSWORD = password;
     const token = (exp: number) => {
-      const payload = Buffer.from(JSON.stringify({ sub: "coordinator", exp })).toString("base64url");
+      const payload = Buffer.from(JSON.stringify({ sub: "coordinator", role: "coordinator", exp })).toString("base64url");
       return `${payload}.${createHmac("sha256", password).update(payload).digest("base64url")}`;
     };
     const check = async (value: string) => middleware(new NextRequest("http://localhost:3000/api/dashboard", { headers: { cookie: `blanket_session=${value}` } }));

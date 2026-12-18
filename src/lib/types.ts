@@ -83,6 +83,9 @@ export interface ClaimStatusEvent {
 }
 
 export interface Claim {
+  ownerSub?: string;
+  receivedQuantities?: Partial<Record<ItemType, number>>;
+  receiptHistory?: Array<{ at: string; actor: string; lines: ClaimLine[]; discrepancy: string; operationId: string; selfReported: boolean }>;
   receipt?: { recordedAt: string; recordedBy: string; type: "SELF_REPORTED_FULL"; lines: ClaimLine[] };
   id: string;
   collectionPointId: string;

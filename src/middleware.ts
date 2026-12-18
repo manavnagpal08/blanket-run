@@ -25,11 +25,16 @@ export async function middleware(request: NextRequest) {
       const valid = await crypto.subtle.verify("HMAC", key, bytes, new TextEncoder().encode(payload));
       const decoded = payload.replace(/-/g, "+").replace(/_/g, "/");
       const data = JSON.parse(atob(decoded.padEnd(Math.ceil(decoded.length / 4) * 4, "=")));
-      if (valid && typeof data.sub === "string" && typeof data.exp === "number" && data.exp > Date.now()/1000) {
+      if (valid && typeof data.sub === "string" && ["coordinator", "volunteer"].includes(data.role) && typeof data.exp === "number" && data.exp > Date.now()/1000) {
+        if (data.role === "volunteer" && path.startsWith("/api/") && !(path === "/api/dashboard" && request.method === "GET") && !(path === "/api/claims" && request.method === "POST") && !(/^\/api\/claims\/[^/]+\/transition$/.test(path) && request.method === "POST") && path !== "/api/auth/logout") return new NextResponse("Forbidden", { status: 403 });
         if (!["GET", "HEAD", "OPTIONS"].includes(request.method) && request.headers.get("origin") !== localOrigin) return new NextResponse("Invalid origin", { status: 403 });
         const response = NextResponse.next(); response.headers.set("Cache-Control", "no-store"); return response;
       }
     } catch { /* reject invalid sessions */ }
+  }
+  // When Cognito is configured the shared Basic credential must not bypass it.
+  if (process.env.COGNITO_USER_POOL_ID && process.env.COGNITO_CLIENT_ID) {
+    return new NextResponse("Sign in required", { status: 401, headers: { "Cache-Control": "no-store" } });
   }
   const authorization = request.headers.get("authorization") ?? "";
   let supplied = "";

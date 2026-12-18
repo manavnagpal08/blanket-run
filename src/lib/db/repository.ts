@@ -122,6 +122,9 @@ export async function listLiveDashboardData(tableName = getTableName()): Promise
         shelterId: item.shelterId as string,
         requestId: item.requestId as string,
         volunteerLabel: item.volunteerLabel as string,
+        ownerSub: item.ownerSub as string | undefined,
+        receivedQuantities: item.receivedQuantities as Claim["receivedQuantities"],
+        receiptHistory: item.receiptHistory as Claim["receiptHistory"],
         receipt: item.receipt as Claim["receipt"],
         status: item.status as ClaimStatus,
         lines: item.lines as ClaimLine[],
@@ -510,6 +513,9 @@ function toClaimModel(item: Record<string, unknown>): Claim {
     shelterId: item.shelterId as string,
     requestId: item.requestId as string,
     volunteerLabel: item.volunteerLabel as string,
+    ownerSub: item.ownerSub as string | undefined,
+    receivedQuantities: item.receivedQuantities as Claim["receivedQuantities"],
+    receiptHistory: item.receiptHistory as Claim["receiptHistory"],
     receipt: item.receipt as Claim["receipt"],
     status: item.status as ClaimStatus,
     lines: item.lines as ClaimLine[],
@@ -583,6 +589,7 @@ export async function resolveExistingIdempotentClaim(
 
 export async function createAtomicClaim(
   input: {
+    ownerSub?: string;
     collectionPointId: string;
     shelterId: string;
     requestId: string;
@@ -593,7 +600,7 @@ export async function createAtomicClaim(
   tableName = getTableName()
 ): Promise<{ claim: Claim; idempotentReplay: boolean }> {
   const doc = getDynamoDocClient();
-  const payloadHash = computeClaimPayloadHash(input);
+  const payloadHash = computeClaimPayloadHash(input) + (input.ownerSub ?? "");
 
   // Fast-path strongly consistent idempotency check
   const fastExisting = await resolveExistingIdempotentClaim(
@@ -609,6 +616,7 @@ export async function createAtomicClaim(
   const now = new Date().toISOString();
   const claimId = `claim-${randomUUID()}`;
   const claim: Claim = {
+    ownerSub: input.ownerSub,
     id: claimId,
     collectionPointId: input.collectionPointId,
     shelterId: input.shelterId,
@@ -772,6 +780,7 @@ export async function createAtomicClaim(
 
 export async function transitionClaimStatus(
   input: {
+    ownerSub?: string;
     claimId: string;
     targetStatus: "PICKED_UP" | "DELIVERED" | "CANCELLED";
     actor: string;
@@ -791,6 +800,7 @@ export async function transitionClaimStatus(
   }
 
   const current = toClaimModel(existingRes.Item);
+  if (input.ownerSub && current.ownerSub !== input.ownerSub) throw new Error("FORBIDDEN: Claim is not assigned to you.");
   const allowed: Record<ClaimStatus, ClaimStatus[]> = {
     CLAIMED: ["PICKED_UP", "CANCELLED"],
     PICKED_UP: ["DELIVERED"],
@@ -819,13 +829,14 @@ export async function transitionClaimStatus(
           Key: { PK: `CLAIM#${input.claimId}`, SK: "METADATA" },
           UpdateExpression:
             "SET #status = :target, updatedAt = :now, statusHistory = list_append(statusHistory, :evt)",
-          ConditionExpression: "#status = :expected",
+          ConditionExpression: input.ownerSub ? "#status = :expected AND ownerSub = :owner" : "#status = :expected",
           ExpressionAttributeNames: { "#status": "status" },
           ExpressionAttributeValues: {
             ":target": "PICKED_UP",
             ":expected": "CLAIMED",
             ":now": now,
             ":evt": [event],
+            ...(input.ownerSub ? { ":owner": input.ownerSub } : {}),
           },
           ReturnValues: "ALL_NEW",
         })
@@ -857,13 +868,14 @@ export async function transitionClaimStatus(
         UpdateExpression:
           "SET #status = :target, updatedAt = :now, statusHistory = list_append(statusHistory, :evt)" +
           (input.targetStatus === "DELIVERED" ? ", receipt = :receipt" : ""),
-        ConditionExpression: "#status = :expected",
+        ConditionExpression: (input.targetStatus === "DELIVERED" ? "#status = :expected AND attribute_not_exists(receiptVersion)" : "#status = :expected") + (input.ownerSub ? " AND ownerSub = :owner" : ""),
         ExpressionAttributeNames: { "#status": "status" },
         ExpressionAttributeValues: {
           ":target": input.targetStatus,
           ":expected": expectedCurrent,
           ":now": now,
           ":evt": [event],
+          ...(input.ownerSub ? { ":owner": input.ownerSub } : {}),
           ...(input.targetStatus === "DELIVERED" ? { ":receipt": { recordedAt: now, recordedBy: input.actor, type: "SELF_REPORTED_FULL", lines: current.lines } } : {}),
         },
       },

@@ -16,7 +16,7 @@ All live entities live in a single on-demand (`PAY_PER_REQUEST`) DynamoDB table 
 - Conditional `Update` / `TransactWriteItems` on `reserved`, `fulfilled`, and `updatedAt` protect need-change updates against concurrent claims or deliveries.
 
 ## Current Limitations
-- **Multi-user authentication and authorization are not implemented.** Cognito coordinator sign-in and a Basic fallback protect the local demo; volunteer ownership and organization isolation are not enforced. Keep it local with fictional data. Full delivery receipts are self-reported; partial delivery is not supported.
+- **Single-organization local demo:** Cognito coordinator and volunteer roles and owner-bound volunteer claims are implemented. Multi-organization isolation and production-grade security remain unfinished; keep it local with fictional data. Partial receipts and discrepancy notes are self-reported, with unreceived goods remaining reserved; returns and write-offs are not supported.
 - No live volunteer notifications, route optimization, or maps are included.
 
 ## AI Coding Tools & Credits

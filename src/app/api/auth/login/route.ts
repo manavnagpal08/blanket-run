@@ -22,8 +22,11 @@ export async function POST(request: Request) {
     if (!idToken) throw new Error("Authentication incomplete");
     const verifier = CognitoJwtVerifier.create({ userPoolId: pool, tokenUse: "id", clientId });
     const claims = await verifier.verify(idToken);
-    if (!Array.isArray(claims["cognito:groups"]) || !claims["cognito:groups"].includes("coordinator")) throw new Error("Access denied");
-    const payload = Buffer.from(JSON.stringify({ sub: claims.sub, exp: Math.min(claims.exp, Math.floor(Date.now()/1000) + 1800) })).toString("base64url");
+    const groups = claims["cognito:groups"];
+    if (!Array.isArray(groups)) throw new Error("Access denied");
+    const role = groups.includes("coordinator") ? "coordinator" : groups.includes("volunteer") ? "volunteer" : null;
+    if (!role) throw new Error("Access denied");
+    const payload = Buffer.from(JSON.stringify({ sub: claims.sub, role, exp: Math.min(claims.exp, Math.floor(Date.now()/1000) + 1800) })).toString("base64url");
     const sig = createHmac("sha256", secret).update(payload).digest("base64url");
     const response = NextResponse.json({ ok: true });
     response.cookies.set("blanket_session", `${payload}.${sig}`, { httpOnly: true, sameSite: "strict", secure: process.env.NODE_ENV === "production", path: "/", maxAge: 1800 });

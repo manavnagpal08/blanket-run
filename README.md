@@ -1,10 +1,12 @@
 # Blanket Run
 
-**Local demo access:** Stop any previously running server and start `npm run dev`. Open `http://127.0.0.1:3000/login` and sign in as `coordinator` with `COGNITO_DEMO_PASSWORD` from the ignored `.env.local`. A separate local Basic password gate remains available. Never publish credentials. Cognito is limited to a single coordinator; volunteer ownership and multi-user authorization are not implemented. Do not expose the app publicly or use real personal data. See `SECURITY_IMPLEMENTATION.md`.
+**Local demo access:** Stop any previously running server and start `npm run dev`. Open `http://127.0.0.1:3000/login`. The coordinator uses `COGNITO_DEMO_PASSWORD`; `volunteer-demo` uses `COGNITO_VOLUNTEER_PASSWORD`, both in ignored `.env.local`. Never publish credentials. This is a single-organization demo; receipt operations are coordinator-only. Do not expose it publicly or use real personal data. See `SECURITY_IMPLEMENTATION.md`.
+
+**Partial receipts:** The coordinator can record quantities actually received and an optional discrepancy note. Entries are self-reported; items not received remain reserved, not automatically returned to stock. Repeat the same operation ID after an uncertain network result; legacy full-delivery actions are blocked after a partial receipt. The current app does not reconcile lost or returned stock.
 
 **Winter Hacks MVP** — A responsive volunteer coordination app for winter blanket and jacket distribution, built with Next.js, TypeScript, and AWS DynamoDB.
 
-> **Important Notice:** This repository runs as a password-gated, single-operator local demo using fictional/non-sensitive organization labels. Individual identities and role authorization are **not yet implemented**—do not deploy publicly without adding verified server-side identity and authorization.
+> **Important Notice:** This is a local single-organization demo using fictional data. Cognito coordinator and volunteer roles are supported, but multi-organization isolation and production-grade security are not implemented. Do not deploy publicly.
 
 ---
 
@@ -71,7 +73,7 @@ npm run build
 
 ## Limitations & Unimplemented Features
 
-- **Multi-user authentication & authorization (Phase 4):** Not implemented. Cognito coordinator sign-in and a separate Basic fallback are local demo mechanisms; no volunteer ownership or organization isolation exists. Keep this app local.
+- **Multi-user authorization:** Cognito coordinator and volunteer sessions and owner-bound claims are implemented for a single organization. Organization isolation, distributed rate limiting and immediate session revocation are not implemented. Keep this app local; legacy unowned claims are unavailable to volunteers.
 - **Notifications, Maps, Route Optimization, AI:** Out of scope for MVP. No automated notifications are sent to volunteers.
 
 ## Planning & Submission Documents

@@ -1,7 +1,7 @@
 # Blanket Run — Sub-3-Minute Demo Script
 
 **Total target length:** ~2 minutes 45 seconds.  
-**Pre-demo note to state clearly:** All organization names shown are fictional demo data. The app runs locally against real AWS DynamoDB (`us-east-1`, table `blanket-run`) behind a single-operator local password gate; multi-user authentication and authorization are not implemented. Do not show the password or credentials in the recording.
+**Pre-demo note to state clearly:** All organization names shown are fictional demo data. The app runs locally against real AWS DynamoDB (`us-east-1`, table `blanket-run`) with Cognito coordinator and volunteer roles in a single-organization demo. Do not show passwords or credentials in the recording.
 
 ---
 
@@ -30,4 +30,4 @@
 
 ## 2:15 – 2:45 | Real AWS Verification & Honest Limitations
 - **Show:** Briefly show the `blanket-run` DynamoDB table in `us-east-1` (or `npm test` output) confirming `TransactWriteItems` and conditional writes.
-- **Close:** State clearly that Cognito coordinator sign-in is available, but volunteer authorization and organization isolation are not implemented; this prototype remains local-only with fictional data.
+- **Close:** State clearly that this is a local single-organization demo; organization isolation and production-grade security are not implemented.

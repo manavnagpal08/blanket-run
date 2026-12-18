@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { rankTonightsCoverage } from "@/lib/coverage";
 import {
   SAMPLE_CLAIMS,
@@ -46,7 +46,9 @@ function formatDateTime(iso: string, timeZone: string): string {
 }
 
 export function TonightsCoverageDashboard() {
+  const receiptOperationIds = useRef<Record<string, string>>({});
   const [mode, setMode] = useState<DataMode>("live");
+  const [viewerRole, setViewerRole] = useState<"coordinator" | "volunteer" | null>(null);
   const [showManagePanel, setShowManagePanel] = useState(false);
   const [selectedPointByReq, setSelectedPointByReq] = useState<
     Record<string, string>
@@ -107,6 +109,7 @@ export function TonightsCoverageDashboard() {
       setLiveShelters(data.shelters ?? []);
       setLiveRequests(data.requests ?? []);
       setLiveClaims(data.claims ?? []);
+      setViewerRole(data.viewerRole === "coordinator" || data.viewerRole === "volunteer" ? data.viewerRole : null);
 
       if (data.collectionPoints?.length && !invCpId) {
         setInvCpId(data.collectionPoints[0].id);
@@ -390,6 +393,18 @@ export function TonightsCoverageDashboard() {
     }
   }
 
+  async function handlePartialReceipt(e: React.FormEvent<HTMLFormElement>, claim: Claim) {
+    e.preventDefault();
+    const form = new FormData(e.currentTarget);
+    const lines = claim.lines.map(line => ({ itemType: line.itemType, quantity: Number(form.get(line.itemType) || 0) }));
+    const discrepancy = String(form.get("discrepancy") || "");
+    const key = JSON.stringify({ claimId: claim.id, lines, discrepancy });
+    const operationId = receiptOperationIds.current[key] ?? crypto.randomUUID();
+    receiptOperationIds.current[key] = operationId;
+    const response = await postJson(`/api/claims/${claim.id}/receipt`, { operationId, lines, discrepancy });
+    if (response) { delete receiptOperationIds.current[key]; setActionMessage("Receipt recorded as self-reported. Unreceived items remain reserved."); }
+  }
+
   async function handleProposeNeedChange(
     requestId: string,
     itemType: ItemType,
@@ -483,14 +498,14 @@ export function TonightsCoverageDashboard() {
 
             {mode === "live" && (
               <>
-                <button
+                {viewerRole === "coordinator" && <button
                   type="button"
                   onClick={() => setShowManagePanel((v) => !v)}
                   aria-expanded={showManagePanel}
                   className={`btn-tactile rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-900 hover:bg-stone-50 ${focusRing}`}
                 >
                   {showManagePanel ? "Hide Supply Forms" : "Add Stock / Needs"}
-                </button>
+                </button>}
                 <button
                   type="button"
                   onClick={() => void fetchLiveDashboard()}
@@ -650,7 +665,7 @@ export function TonightsCoverageDashboard() {
         </section>
 
         {/* Collapsible Live Coordinator Forms */}
-        {mode === "live" && showManagePanel && (
+        {mode === "live" && viewerRole === "coordinator" && showManagePanel && (
           <section
             aria-label="Manage live inventory and requests"
             className="mb-8 grid grid-cols-1 gap-4 md:grid-cols-2"
@@ -854,7 +869,7 @@ export function TonightsCoverageDashboard() {
         )}
 
         {/* Coordinator Exception Queue (Live Mode) */}
-        {mode === "live" && (
+        {mode === "live" && viewerRole === "coordinator" && (
           <section
             aria-label="Coordinator Exception Queue"
             className="mb-8 rounded-2xl border border-amber-200/90 bg-white p-5 shadow-xs"
@@ -1119,7 +1134,7 @@ export function TonightsCoverageDashboard() {
                     </p>
                   </div>
 
-                  <button
+                  {(mode === "sample" || viewerRole === "coordinator") && <button
                     type="button"
                     disabled={submitting}
                     onClick={() => void handleReconfirm(item.request.id)}
@@ -1128,7 +1143,7 @@ export function TonightsCoverageDashboard() {
                     {mode === "sample"
                       ? "Reconfirm Need (Sample)"
                       : "Reconfirm Need"}
-                  </button>
+                  </button>}
                 </div>
 
                 {/* Transparent Ordering Reason */}
@@ -1323,7 +1338,7 @@ export function TonightsCoverageDashboard() {
                         )
                     )}
 
-                    <form
+                    {viewerRole === "coordinator" && <form
                       onSubmit={(e) => {
                         e.preventDefault();
                         const chosenItem =
@@ -1388,7 +1403,7 @@ export function TonightsCoverageDashboard() {
                           Propose Need
                         </button>
                       </div>
-                    </form>
+                    </form>}
                   </div>
                 )}
               </article>
@@ -1457,8 +1472,16 @@ export function TonightsCoverageDashboard() {
                           .join(" · ")}
                       </p>
                       {claim.receipt && (
-                        <p className="mt-1 text-stone-600">Full delivery self-reported by {claim.receipt.recordedBy} at {new Date(claim.receipt.recordedAt).toLocaleString()}. Partial receipts are not supported.</p>
+                        <p className="mt-1 text-stone-600">Full delivery self-reported by {claim.receipt.recordedBy} at {new Date(claim.receipt.recordedAt).toLocaleString()}.</p>
                       )}
+                      {claim.receivedQuantities && <p className="mt-1 text-stone-700">Self-reported received: {Object.entries(claim.receivedQuantities).map(([item, quantity]) => `${quantity} ${item}`).join(" · ")}. Remaining quantities stay reserved.</p>}
+                      {claim.receiptHistory?.map(receipt => <p key={receipt.operationId} className="mt-1 text-stone-700">{new Date(receipt.at).toLocaleString()}: self-reported {receipt.lines.filter(line => line.quantity > 0).map(line => `${line.quantity} ${line.itemType}`).join(", ")}{receipt.discrepancy ? ` — ${receipt.discrepancy}` : ""}</p>)}
+                      {viewerRole === "coordinator" && claim.status === "PICKED_UP" && <form className="mt-3 grid gap-2" onSubmit={(event) => void handlePartialReceipt(event, claim)}>
+                        <p className="font-semibold">Record partial receipt (self-reported)</p>
+                        {claim.lines.map(line => <label key={line.itemType}>Received {line.itemType} (remaining {line.quantity - (claim.receivedQuantities?.[line.itemType] ?? 0)}) <input className="ml-2 w-20 rounded border p-1" type="number" name={line.itemType} min={0} max={line.quantity - (claim.receivedQuantities?.[line.itemType] ?? 0)} defaultValue={0} /></label>)}
+                        <label>Discrepancy note <input className="ml-2 rounded border p-1" name="discrepancy" maxLength={300} placeholder="Optional" /></label>
+                        <button disabled={submitting} className="rounded border px-2 py-1" type="submit">Save receipt</button>
+                      </form>}
                       {affectedPending.length > 0 &&
                         (claim.status === "CLAIMED" ||
                           claim.status === "PICKED_UP") && (
@@ -1502,7 +1525,7 @@ export function TonightsCoverageDashboard() {
                             </button>
                           </>
                         )}
-                        {claim.status === "PICKED_UP" && (
+                        {claim.status === "PICKED_UP" && !claim.receivedQuantities && (
                           <button
                             type="button"
                             disabled={submitting}

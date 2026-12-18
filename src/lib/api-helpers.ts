@@ -16,6 +16,7 @@ export function handleApiError(err: unknown): NextResponse {
   }
 
   if (err instanceof Error) {
+    if (err.message.startsWith("FORBIDDEN:")) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     if (err.message.startsWith("NOT_FOUND:")) {
       return NextResponse.json(
         { error: err.message.replace("NOT_FOUND:", "").trim() },

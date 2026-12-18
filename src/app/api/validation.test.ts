@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { POST as postClaim } from "@/app/api/claims/route";
 import { POST as postInventory } from "@/app/api/inventory/route";
@@ -115,9 +115,12 @@ describe("Phase 2, 3 & Changed-Need API validation + idempotency retry", () => {
     expect(missingSleep).toEqual([5, 10]);
   });
   it("rejects duplicate item types and invalid quantities on POST /api/claims with 400", async () => {
+    process.env.LOCAL_DEMO_PASSWORD = "test-only-password-at-least-24-characters";
+    const payload = Buffer.from(JSON.stringify({sub:"test",role:"coordinator",exp:Math.floor(Date.now()/1000)+60})).toString("base64url");
+    const cookie = `blanket_session=${payload}.${createHmac("sha256", process.env.LOCAL_DEMO_PASSWORD).update(payload).digest("base64url")}`;
     const dupReq = new Request("http://localhost/api/claims", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", cookie },
       body: JSON.stringify({
         collectionPointId: "cp-1",
         shelterId: "sh-1",
@@ -133,7 +136,7 @@ describe("Phase 2, 3 & Changed-Need API validation + idempotency retry", () => {
 
     const zeroReq = new Request("http://localhost/api/claims", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", cookie },
       body: JSON.stringify({
         collectionPointId: "cp-1",
         shelterId: "sh-1",

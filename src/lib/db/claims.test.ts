@@ -166,6 +166,14 @@ describe("Phase 3 Atomic Claims & Transitions (real AWS blanket-run table)", () 
     trackKey(`CLAIM#${winner.claim.id}`, "METADATA");
     trackKey(`IDEMPOTENCY#${winnerKey}`, "METADATA");
 
+    // Legacy claims without an owner must never be actionable by a volunteer.
+    await expect(
+      transitionClaimStatus(
+        { claimId: winner.claim.id, targetStatus: "PICKED_UP", actor: "volunteer-other", ownerSub: "volunteer-other" },
+        tableName
+      )
+    ).rejects.toThrow(/FORBIDDEN:/);
+
     snap = await listLiveDashboardData(tableName);
     const invB1 = snap.inventory.find(
       (i) => i.collectionPointId === cp.id && i.itemType === "blankets"
