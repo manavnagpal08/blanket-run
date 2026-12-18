@@ -1,13 +1,13 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { handleApiError } from "@/lib/api-helpers";
+import { requireAuth } from "@/lib/auth/session";
 import { withdrawPendingNeedChange } from "@/lib/db/repository";
+import { checkRateLimit } from "@/lib/security/rate-limit";
 import { itemTypeSchema } from "@/lib/validation";
-import { principal } from "@/lib/security/session";
 
 const withdrawSchema = z.object({
   itemType: itemTypeSchema,
-  actor: z.string().trim().min(1).max(80).default("Coordinator (Local Demo)"),
 });
 
 export async function POST(
@@ -15,15 +15,27 @@ export async function POST(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
+    const user = await requireAuth(request, { allowedRoles: ["coordinator"] });
+    const rl = checkRateLimit({
+      key: `mut:${user.userId}`,
+      limit: 60,
+      windowMs: 60_000,
+    });
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: "Rate limit exceeded." },
+        { status: 429, headers: { "Retry-After": String(rl.retryAfterSeconds) } }
+      );
+    }
+
     const { id } = await context.params;
     const body = await request.json();
     const parsed = withdrawSchema.parse(body);
-    const user = principal(request);
-    if (!user || user.role !== "coordinator") return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     const result = await withdrawPendingNeedChange({
       requestId: id,
       itemType: parsed.itemType,
-      actor: user.sub,
+      actor: user.email,
+      orgId: user.orgId,
     });
     return NextResponse.json(result, { status: 200 });
   } catch (err) {

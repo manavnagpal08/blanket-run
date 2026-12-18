@@ -92,6 +92,8 @@ export const createClaimSchema = z.object({
 export const claimTransitionSchema = z.object({
   targetStatus: z.enum(["PICKED_UP", "DELIVERED", "CANCELLED"]),
   actor: z.string().trim().min(1).max(80).default("Coordinator (Local Demo)"),
+  acknowledgedByLabel: z.string().trim().min(1).max(80).optional(),
+  acknowledgementNote: z.string().trim().max(240).optional(),
 });
 
 export const proposeRequestChangeSchema = z.object({

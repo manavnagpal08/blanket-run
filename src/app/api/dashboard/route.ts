@@ -1,17 +1,23 @@
 import { NextResponse } from "next/server";
 import { handleApiError } from "@/lib/api-helpers";
+import { requireAuth } from "@/lib/auth/session";
 import { rankTonightsCoverage } from "@/lib/coverage";
+import { getTableName } from "@/lib/db/client";
 import { listLiveDashboardData } from "@/lib/db/repository";
-import { principal } from "@/lib/security/session";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
   try {
-    const user = principal(request);
-    if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    const data = await listLiveDashboardData();
-    if (user.role === "volunteer") data.claims = data.claims.filter((claim) => claim.ownerSub === user.sub);
+    const user = await requireAuth(request, {
+      allowedRoles: ["coordinator", "volunteer"],
+      requireCsrf: false,
+    });
+    const data = await listLiveDashboardData(getTableName(), {
+      orgId: user.orgId,
+      role: user.role,
+      userId: user.userId,
+    });
     const staleThresholdHours = Number(
       process.env.STALE_THRESHOLD_HOURS || "24"
     );
@@ -28,8 +34,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json({
       dataSource: "dynamodb",
-      viewerRole: user.role,
-      viewerSubject: user.sub,
+      user,
       ...data,
       rankedCoverage,
     });

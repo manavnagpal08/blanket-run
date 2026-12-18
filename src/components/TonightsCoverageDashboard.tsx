@@ -30,6 +30,29 @@ import type {
 
 type DataMode = "live" | "sample";
 
+interface AuthUserView {
+  userId: string;
+  email: string;
+  role: "coordinator" | "volunteer";
+  orgId: string;
+}
+
+interface AuditEventView {
+  at: string;
+  actor: string;
+  action: string;
+  detail?: string;
+}
+
+function getCsrfTokenFromCookie(): string {
+  if (typeof document === "undefined") return "";
+  const match = document.cookie
+    .split(";")
+    .map((p) => p.trim())
+    .find((p) => p.startsWith("br_csrf="));
+  return match ? decodeURIComponent(match.slice("br_csrf=".length)) : "";
+}
+
 function formatDateTime(iso: string, timeZone: string): string {
   try {
     return new Date(iso).toLocaleString("en-US", {
@@ -54,6 +77,10 @@ export function TonightsCoverageDashboard() {
   const receiptOperationIds = useRef<Record<string, string>>({});
   const claimOperationIds = useRef<Record<string, string>>({});
   const [mode, setMode] = useState<DataMode>("live");
+  const [authUser, setAuthUser] = useState<AuthUserView | null>(null);
+  const [loginEmail, setLoginEmail] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [auditEvents, setAuditEvents] = useState<AuditEventView[]>([]);
   const [viewerRole, setViewerRole] = useState<"coordinator" | "volunteer" | null>(null);
   const [viewerSubject, setViewerSubject] = useState<string | null>(null);
   const [showManagePanel, setShowManagePanel] = useState(false);
@@ -113,6 +140,18 @@ export function TonightsCoverageDashboard() {
     try {
       const res = await fetch("/api/dashboard", { cache: "no-store" });
       const data = await res.json();
+      if (res.status === 401) {
+        setAuthUser(null);
+        setViewerRole(null);
+        setViewerSubject(null);
+        setLivePoints([]);
+        setLiveInventory([]);
+        setLiveShelters([]);
+        setLiveRequests([]);
+        setLiveClaims([]);
+        setAuditEvents([]);
+        return;
+      }
       if (!res.ok) {
         throw new Error(data.error || "Failed to load DynamoDB data");
       }
@@ -121,8 +160,15 @@ export function TonightsCoverageDashboard() {
       setLiveShelters(data.shelters ?? []);
       setLiveRequests(data.requests ?? []);
       setLiveClaims(data.claims ?? []);
-      setViewerRole(data.viewerRole === "coordinator" || data.viewerRole === "volunteer" ? data.viewerRole : null);
-      setViewerSubject(typeof data.viewerSubject === "string" ? data.viewerSubject : null);
+      setAuditEvents(data.auditEvents ?? []);
+      if (data.user) {
+        setAuthUser(data.user);
+        setViewerRole(data.user.role);
+        setViewerSubject(data.user.userId);
+      } else {
+        setViewerRole(data.viewerRole === "coordinator" || data.viewerRole === "volunteer" ? data.viewerRole : null);
+        setViewerSubject(typeof data.viewerSubject === "string" ? data.viewerSubject : null);
+      }
       setLiveDataFresh(true);
       const syncedAt = new Date();
       setLastSyncedAt(syncedAt);
@@ -250,9 +296,13 @@ export function TonightsCoverageDashboard() {
     setLiveError(null);
     setActionMessage(null);
     try {
+      const csrf = getCsrfTokenFromCookie();
       const res = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(csrf ? { "X-CSRF-Token": csrf } : {}),
+        },
         body: JSON.stringify(body),
       });
       const data = await res.json();
@@ -461,6 +511,48 @@ export function TonightsCoverageDashboard() {
     }
   }
 
+  async function handleLogin(e: React.FormEvent) {
+    e.preventDefault();
+    setSubmitting(true);
+    setLiveError(null);
+    setActionMessage(null);
+    try {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: loginEmail, password: loginPassword }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Sign-in failed");
+      }
+      setLoginPassword("");
+      setAuthUser(data.user);
+      setViewerRole(data.user.role);
+      setViewerSubject(data.user.userId);
+      setActionMessage(`Signed in as ${data.user.email} (${data.user.role}, ${data.user.orgId}).`);
+      await fetchLiveDashboard();
+    } catch (err) {
+      setLiveError(err instanceof Error ? err.message : "Sign-in failed");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleLogout() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    setAuthUser(null);
+    setViewerRole(null);
+    setViewerSubject(null);
+    setLivePoints([]);
+    setLiveInventory([]);
+    setLiveShelters([]);
+    setLiveRequests([]);
+    setLiveClaims([]);
+    setAuditEvents([]);
+    setActionMessage("Signed out.");
+  }
+
   function ensureRecentSnapshot(): boolean {
     const now = Date.now();
     if (liveDataFresh && isSnapshotRecent(lastSyncedAt, now)) return true;
@@ -582,6 +674,15 @@ export function TonightsCoverageDashboard() {
                 >
                   {liveLoading ? "Syncing..." : "Refresh"}
                 </button>
+                {authUser && (
+                  <button
+                    type="button"
+                    onClick={() => void handleLogout()}
+                    className={`btn-tactile rounded-xl border border-stone-300 bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-stone-800 ${focusRing}`}
+                  >
+                    Sign Out ({authUser.role})
+                  </button>
+                )}
               </>
             )}
           </div>
@@ -616,10 +717,71 @@ export function TonightsCoverageDashboard() {
             className="mb-6 rounded-2xl border border-stone-200 bg-white p-4 text-xs text-stone-700 shadow-xs"
           >
             <span className="font-semibold text-stone-900">
-              {viewerRole === "volunteer" ? "Volunteer workspace" : "Coordinator workspace"}:
+              {authUser
+                ? `${authUser.email} (${authUser.role} · ${authUser.orgId})`
+                : "Sign in required for Live AWS DynamoDB"}:
             </span>{" "}
-            {" "}Connected to AWS DynamoDB. {lastSyncedAt ? `Last refreshed at ${lastSyncedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.` : "Live data has not been refreshed."} {lastSyncedAt && !snapshotRecent ? "Refresh before reserving or exporting; this snapshot may be out of date. " : ""}Keep this local demo limited to fictional data.
+            {authUser ? (
+              <>
+                Connected to AWS DynamoDB.{" "}
+                {lastSyncedAt
+                  ? `Last refreshed at ${lastSyncedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`
+                  : "Live data has not been refreshed."}{" "}
+                {lastSyncedAt && !snapshotRecent
+                  ? "Refresh before reserving or exporting; this snapshot may be out of date. "
+                  : ""}
+                Keep this local demo limited to fictional data.
+              </>
+            ) : (
+              "Authenticate with your Cognito demo account below, or switch to Sample Demo."
+            )}
           </div>
+        )}
+
+        {/* Cognito Sign-In Form when unauthenticated in Live mode */}
+        {mode === "live" && !authUser && !liveLoading && (
+          <section
+            aria-label="Sign in"
+            className="mb-8 rounded-2xl border border-stone-200 bg-white p-6 shadow-xs"
+          >
+            <h2 className="text-base font-bold text-stone-900">
+              Sign in with Amazon Cognito
+            </h2>
+            <p className="mt-1 text-xs text-stone-600">
+              Roles (<code>coordinator</code> / <code>volunteer</code>) and
+              organization membership are verified server-side from Cognito JWTs.
+            </p>
+            <form
+              onSubmit={handleLogin}
+              className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3"
+            >
+              <input
+                type="email"
+                required
+                autoComplete="username"
+                placeholder="Email (e.g. coordinator@demo.local)"
+                value={loginEmail}
+                onChange={(e) => setLoginEmail(e.target.value)}
+                className={`rounded-xl border border-stone-300 px-3 py-2 text-xs ${focusRing}`}
+              />
+              <input
+                type="password"
+                required
+                autoComplete="current-password"
+                placeholder="Password"
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+                className={`rounded-xl border border-stone-300 px-3 py-2 text-xs ${focusRing}`}
+              />
+              <button
+                type="submit"
+                disabled={submitting}
+                className={`btn-tactile rounded-xl bg-stone-900 px-4 py-2 text-xs font-semibold text-white hover:bg-stone-800 disabled:opacity-50 ${focusRing}`}
+              >
+                {submitting ? "Signing in..." : "Sign In"}
+              </button>
+            </form>
+          </section>
         )}
 
         {/* Inline Feedback Banners */}
@@ -1624,6 +1786,39 @@ export function TonightsCoverageDashboard() {
                 })}
               </div>
             )}
+          </section>
+        )}
+
+        {/* Coordinator Audit Log */}
+        {mode === "live" && viewerRole === "coordinator" && auditEvents.length > 0 && (
+          <section aria-label="Audit history" className="mt-10">
+            <h2 className="text-lg font-semibold tracking-tight text-stone-900">
+              Protected Audit History ({auditEvents.length})
+            </h2>
+            <p className="mt-1 text-xs text-stone-500">
+              Server-recorded actions derived from verified Cognito identities.
+            </p>
+            <div className="mt-3 divide-y divide-stone-200 rounded-2xl border border-stone-200 bg-white text-xs shadow-xs">
+              {auditEvents.slice(0, 12).map((ev, idx) => (
+                <div
+                  key={`${ev.at}-${ev.action}-${idx}`}
+                  className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5"
+                >
+                  <div>
+                    <span className="font-semibold text-stone-900">
+                      {ev.action}
+                    </span>{" "}
+                    <span className="text-stone-600">by {ev.actor}</span>
+                    {ev.detail && (
+                      <span className="text-stone-500"> · {ev.detail}</span>
+                    )}
+                  </div>
+                  <span className="tabular-nums text-[11px] text-stone-400">
+                    {new Date(ev.at).toLocaleString()}
+                  </span>
+                </div>
+              ))}
+            </div>
           </section>
         )}
 

@@ -1,6 +1,6 @@
 # Organization isolation implementation plan
 
-Status: not implemented. The current prototype is a local, single-organization demo. Do not expose it publicly or add multiple organizations until isolation and verification are complete.
+Status: table-per-organization isolation and verified membership are implemented and tested, but public deployment and operational safeguards remain incomplete. Existing unscoped business data has not been migrated.
 
 ## Trusted identity
 
@@ -8,7 +8,7 @@ Establish an administrator-managed membership registry mapping a verified Cognit
 
 ## Storage and migration
 
-Introduce organization-prefixed keys for every business record: points, inventory, shelters, requests, request lines, claims, idempotency records, receipt operations, reconciliation operations and audit records. Scope all reads, writes, conditional checks and parent-child relationships to the session organization. Do not rely on filtering a global scan after reading. Keep auth/rate-limit records separately scoped by their own purpose.
+Business records use a separate DynamoDB table for each organization. The server resolves the table from the verified membership and a server-only `ORG_TABLE_MAP`; clients cannot select it. Auth and membership records remain in the separate auth table. Missing, duplicate, or auth-table mappings fail closed.
 
 The existing table contains unscoped records. Do not assign them implicitly. Create a fresh, separate test table and dry-run migration that validates invariants and reports counts without exposing contents. Explicitly classify approved demo records, copy them with collision checks and audit logs, verify totals and counts, then switch configuration. Keep a rollback path; do not overwrite or delete existing records. No production data migration has been performed.
 

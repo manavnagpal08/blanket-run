@@ -1,13 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { sessionActive } from "@/lib/security/session-store";
 import { trustedRequestOrigin } from "@/lib/security/request-origin";
+import { resolveVerifiedMembership } from "@/lib/security/verified-membership";
+import { membershipRequired } from "@/lib/security/membership-mode";
 
 // Restricted single-operator demo gate, not multi-user authorization.
 // Bind the server to loopback as well; Host checks alone do not verify the client IP.
 export async function proxy(request: NextRequest) {
   const configured = process.env.LOCAL_DEMO_PASSWORD;
   const hostname = request.nextUrl.hostname.toLowerCase();
-  const localOrigin = trustedRequestOrigin(request.headers.get("host") || request.nextUrl.host, process.env.PUBLIC_HTTPS_ORIGIN);
+  const localOrigin = trustedRequestOrigin(request.nextUrl.host, process.env.PUBLIC_HTTPS_ORIGIN);
   if (!localOrigin || (!process.env.PUBLIC_HTTPS_ORIGIN && !["localhost", "127.0.0.1", "[::1]", "::1"].includes(hostname))) {
     return new NextResponse("Local demo only", { status: 403 });
   }
@@ -28,6 +30,7 @@ export async function proxy(request: NextRequest) {
       const decoded = payload.replace(/-/g, "+").replace(/_/g, "/");
       const data = JSON.parse(atob(decoded.padEnd(Math.ceil(decoded.length / 4) * 4, "=")));
       if (valid && typeof data.sid === "string" && typeof data.sub === "string" && ["coordinator", "volunteer"].includes(data.role) && typeof data.exp === "number" && data.exp > Date.now()/1000 && await sessionActive(data.sid, data.sub, data.role)) {
+        if (membershipRequired() && (typeof data.orgId !== "string" || data.orgId !== await resolveVerifiedMembership(data.sub, data.role))) return new NextResponse("Forbidden", { status: 403 });
         if (data.role === "volunteer" && path.startsWith("/api/") && !(path === "/api/dashboard" && request.method === "GET") && !(path === "/api/claims" && request.method === "POST") && !(/^\/api\/claims\/[^/]+\/transition$/.test(path) && request.method === "POST") && path !== "/api/auth/logout") return new NextResponse("Forbidden", { status: 403 });
         if (!["GET", "HEAD", "OPTIONS"].includes(request.method) && request.headers.get("origin") !== localOrigin) return new NextResponse("Invalid origin", { status: 403 });
         const response = NextResponse.next(); response.headers.set("Cache-Control", "no-store"); return response;

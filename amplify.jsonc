@@ -1,0 +1,10 @@
+{
+  // Build configuration only. Do not deploy until tenant isolation,
+  // route-level authorization, HTTPS and budget safeguards are verified.
+  "name": "blanket-run",
+  "deploy": {
+    "install": "npm ci",
+    "build": "npx @aws-amplifygen3/adapter-nextjs",
+    "output_directory": ".amplify"
+  }
+}

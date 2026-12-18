@@ -6,7 +6,7 @@
 
 **Winter Hacks MVP** — A responsive volunteer coordination app for winter blanket and jacket distribution, built with Next.js, TypeScript, and AWS DynamoDB.
 
-> **Important Notice:** This is a local single-organization demo using fictional data. Cognito coordinator and volunteer roles are supported, but multi-organization isolation and production-grade security are not implemented. Do not deploy publicly.
+> **Important Notice:** This is a local demo using fictional data. Amazon Cognito authentication (`blanket-run-demo-pool`), `coordinator`/`volunteer` RBAC, `custom:orgId` organization isolation, CSRF protection, rate limiting, and security headers are implemented and tested locally. Do not deploy publicly without HTTPS, production IAM roles, and GSI-backed queries.
 
 ---
 

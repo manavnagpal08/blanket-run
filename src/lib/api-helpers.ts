@@ -16,7 +16,18 @@ export function handleApiError(err: unknown): NextResponse {
   }
 
   if (err instanceof Error) {
-    if (err.message.startsWith("FORBIDDEN:")) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (err.message.startsWith("UNAUTHORIZED:")) {
+      return NextResponse.json(
+        { error: err.message.replace("UNAUTHORIZED:", "").trim() },
+        { status: 401 }
+      );
+    }
+    if (err.message.startsWith("FORBIDDEN:")) {
+      return NextResponse.json(
+        { error: err.message.replace("FORBIDDEN:", "").trim() },
+        { status: 403 }
+      );
+    }
     if (err.message.startsWith("NOT_FOUND:")) {
       return NextResponse.json(
         { error: err.message.replace("NOT_FOUND:", "").trim() },
@@ -42,7 +53,7 @@ export function handleApiError(err: unknown): NextResponse {
   }
 
   return NextResponse.json(
-    { error: "Unable to complete request against AWS DynamoDB." },
+    { error: "Unable to complete request." },
     { status: 500 }
   );
 }

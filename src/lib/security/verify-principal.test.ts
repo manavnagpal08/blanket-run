@@ -1,0 +1,21 @@
+import { createHmac } from "node:crypto";
+import { afterEach, expect, it, vi } from "vitest";
+const mocks = vi.hoisted(() => ({ active: vi.fn(), membership: vi.fn() }));
+vi.mock("./session-store", () => ({ sessionActive: mocks.active }));
+vi.mock("./verified-membership", () => ({ resolveVerifiedMembership: mocks.membership }));
+import { verifyPrincipal } from "./session";
+afterEach(() => { delete process.env.REQUIRE_ORGANIZATION_MEMBERSHIP; delete process.env.PUBLIC_HTTPS_ORIGIN; });
+it("rejects revoked sessions and removed or mismatched membership", async () => {
+  process.env.LOCAL_DEMO_PASSWORD = "test-only-password-at-least-24-characters";
+  process.env.REQUIRE_ORGANIZATION_MEMBERSHIP = "true";
+  const payload = Buffer.from(JSON.stringify({ sid: "s", sub: "u", role: "volunteer", orgId: "north", exp: Math.floor(Date.now()/1000)+60 })).toString("base64url");
+  const signature = createHmac("sha256", process.env.LOCAL_DEMO_PASSWORD).update(payload).digest("base64url");
+  const req = new Request("http://localhost", { headers: { cookie: `blanket_session=${payload}.${signature}` } });
+  mocks.active.mockResolvedValue(false);
+  expect(await verifyPrincipal(req)).toBeNull();
+  mocks.active.mockResolvedValue(true);
+  mocks.membership.mockResolvedValue("south");
+  expect(await verifyPrincipal(req)).toBeNull();
+  mocks.membership.mockResolvedValue("north");
+  expect((await verifyPrincipal(req))?.orgId).toBe("north");
+});

@@ -1,28 +1,64 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { POST as postClaim } from "@/app/api/claims/route";
 import { POST as postInventory } from "@/app/api/inventory/route";
 import { POST as postChangeNeed } from "@/app/api/requests/[id]/change-need/route";
 import { POST as postRequest } from "@/app/api/requests/route";
+import {
+  CSRF_COOKIE_NAME,
+  SESSION_COOKIE_NAME,
+  createSessionToken,
+} from "@/lib/auth/session";
 import { resolveExistingIdempotentClaim } from "@/lib/db/repository";
-import { createRequestSchema, proposeRequestChangeSchema } from "@/lib/validation";
+import {
+  createRequestSchema,
+  proposeRequestChangeSchema,
+} from "@/lib/validation";
 
-describe("Phase 2, 3 & Changed-Need API validation + idempotency retry", () => {
-  it("rejects an otherwise valid stock update without coordinator identity", async () => {
-    const req = new Request("http://localhost/api/inventory", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ collectionPointId: "cp-1", itemType: "blankets", quantityDelta: 1 }),
-    });
-    expect((await postInventory(req)).status).toBe(403);
+async function makeCoordinatorHeaders() {
+  const token = await createSessionToken({
+    userId: "test-coord-sub",
+    email: "coordinator@demo.local",
+    role: "coordinator",
+    orgId: "org-north",
   });
+  const csrf = "test-csrf-token-123456";
+  return {
+    "Content-Type": "application/json",
+    Cookie: `${SESSION_COOKIE_NAME}=${token}; ${CSRF_COOKIE_NAME}=${csrf}`,
+    "X-CSRF-Token": csrf,
+  };
+}
+
+describe("Phase 2, 3, 4 & Changed-Need API validation + idempotency retry", () => {
+  it("rejects an otherwise valid stock update without coordinator identity (401)", async () => {
+    const req = new Request("http://localhost/api/inventory", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        collectionPointId: "cp-1",
+        itemType: "blankets",
+        quantityDelta: 1,
+      }),
+    });
+    expect((await postInventory(req)).status).toBe(401);
+  });
+
   it("rejects unsupported time zones before saving a request", () => {
     const request = {
-      shelterId: "shelter-1", priority: "normal", neededBy: "2026-12-20T12:00:00Z",
-      timezone: "Asia/Kolkata", items: [{ itemType: "blankets", requested: 2 }],
+      shelterId: "shelter-1",
+      priority: "normal",
+      neededBy: "2026-12-20T12:00:00Z",
+      timezone: "Asia/Kolkata",
+      items: [{ itemType: "blankets", requested: 2 }],
     };
     expect(createRequestSchema.safeParse(request).success).toBe(true);
-    expect(createRequestSchema.safeParse({ ...request, timezone: "Not/AZone" }).success).toBe(false);
+    expect(
+      createRequestSchema.safeParse({ ...request, timezone: "Not/AZone" })
+        .success
+    ).toBe(false);
   });
+
   it("permits 0 and rejects negative, fractional, and invalid itemType on change-need", async () => {
     expect(
       proposeRequestChangeSchema.safeParse({
@@ -31,16 +67,20 @@ describe("Phase 2, 3 & Changed-Need API validation + idempotency retry", () => {
       }).success
     ).toBe(true);
 
+    const headers = await makeCoordinatorHeaders();
     for (const badPayload of [
       { itemType: "blankets", proposedRequested: -1 },
       { itemType: "blankets", proposedRequested: 2.5 },
       { itemType: "coats", proposedRequested: 5 },
     ]) {
-      const req = new Request("http://localhost/api/requests/req-1/change-need", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(badPayload),
-      });
+      const req = new Request(
+        "http://localhost/api/requests/req-1/change-need",
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify(badPayload),
+        }
+      );
       const res = await postChangeNeed(req, {
         params: Promise.resolve({ id: "req-1" }),
       });
@@ -64,7 +104,6 @@ describe("Phase 2, 3 & Changed-Need API validation + idempotency retry", () => {
     const mockDoc = {
       send: vi.fn(async () => {
         calls += 1;
-        // Miss on initial read and first 2 retries; appear on 3rd retry
         if (calls <= 3) {
           return { Item: undefined };
         }
@@ -105,7 +144,6 @@ describe("Phase 2, 3 & Changed-Need API validation + idempotency retry", () => {
     expect(result?.claim.id).toBe("claim-123");
     expect(sleepCalls).toEqual([10, 20, 40]);
 
-    // If still missing after all bounded retries, returns null cleanly
     const alwaysMissing = { send: vi.fn(async () => ({ Item: undefined })) };
     const missingSleep: number[] = [];
     const none = await resolveExistingIdempotentClaim(
@@ -121,13 +159,12 @@ describe("Phase 2, 3 & Changed-Need API validation + idempotency retry", () => {
     expect(none).toBeNull();
     expect(missingSleep).toEqual([5, 10]);
   });
+
   it("rejects duplicate item types and invalid quantities on POST /api/claims with 400", async () => {
-    process.env.LOCAL_DEMO_PASSWORD = "test-only-password-at-least-24-characters";
-    const payload = Buffer.from(JSON.stringify({sid:"validation-test-session",sub:"test",role:"coordinator",exp:Math.floor(Date.now()/1000)+60})).toString("base64url");
-    const cookie = `blanket_session=${payload}.${createHmac("sha256", process.env.LOCAL_DEMO_PASSWORD).update(payload).digest("base64url")}`;
+    const headers = await makeCoordinatorHeaders();
     const dupReq = new Request("http://localhost/api/claims", {
       method: "POST",
-      headers: { "Content-Type": "application/json", cookie },
+      headers,
       body: JSON.stringify({
         collectionPointId: "cp-1",
         shelterId: "sh-1",
@@ -143,7 +180,7 @@ describe("Phase 2, 3 & Changed-Need API validation + idempotency retry", () => {
 
     const zeroReq = new Request("http://localhost/api/claims", {
       method: "POST",
-      headers: { "Content-Type": "application/json", cookie },
+      headers,
       body: JSON.stringify({
         collectionPointId: "cp-1",
         shelterId: "sh-1",
@@ -154,11 +191,13 @@ describe("Phase 2, 3 & Changed-Need API validation + idempotency retry", () => {
     });
     expect((await postClaim(zeroReq)).status).toBe(400);
   });
+
   it("rejects invalid inventory quantities (zero, negative, fractional) with 400", async () => {
+    const headers = await makeCoordinatorHeaders();
     for (const badQty of [0, -3, 2.5]) {
       const req = new Request("http://localhost/api/inventory", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           collectionPointId: "cp-any",
           itemType: "blankets",
@@ -171,9 +210,10 @@ describe("Phase 2, 3 & Changed-Need API validation + idempotency retry", () => {
   });
 
   it("rejects invalid shelter request payloads with 400", async () => {
+    const headers = await makeCoordinatorHeaders();
     const req = new Request("http://localhost/api/requests", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({
         shelterId: "sh-any",
         priority: "urgent",

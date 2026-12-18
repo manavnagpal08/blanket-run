@@ -1,0 +1,9 @@
+# Credentials and local data must never be included in a source deployment.
+.env
+.env.*
+.git/
+node_modules/
+.next/
+.amplify/
+coverage/
+*.log

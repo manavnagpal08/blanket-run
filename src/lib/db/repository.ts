@@ -30,12 +30,16 @@ export interface AuditEvent {
   detail?: string;
 }
 
-export async function listLiveDashboardData(tableName = getTableName()): Promise<{
+export async function listLiveDashboardData(
+  tableName = getTableName(),
+  scope?: { orgId: string; role: "coordinator" | "volunteer"; userId: string }
+): Promise<{
   collectionPoints: CollectionPoint[];
   inventory: InventoryRecord[];
   shelters: Shelter[];
   requests: ShelterRequest[];
   claims: Claim[];
+  auditEvents: AuditEvent[];
 }> {
   const doc = getDynamoDocClient();
   const items: Record<string, unknown>[] = [];
@@ -60,12 +64,18 @@ export async function listLiveDashboardData(tableName = getTableName()): Promise
   const shelters: Shelter[] = [];
   const requestHeaders = new Map<string, Omit<ShelterRequest, "items">>();
   const requestLinesByReqId = new Map<string, RequestItemLine[]>();
+  const auditEvents: AuditEvent[] = [];
+
+  const matchesScopeOrg = (itemOrg: unknown) =>
+    !scope || ((itemOrg as string | undefined) ?? "org-north") === scope.orgId;
 
   for (const item of items) {
     const entityType = item.entityType as string | undefined;
     if (entityType === "COLLECTION_POINT") {
+      if (!matchesScopeOrg(item.orgId)) continue;
       collectionPoints.push({
         id: item.id as string,
+        orgId: (item.orgId as string | undefined) ?? "org-north",
         name: item.name as string,
         areaLabel: item.areaLabel as string,
         isSample: false,
@@ -83,16 +93,20 @@ export async function listLiveDashboardData(tableName = getTableName()): Promise
         updatedAt: item.updatedAt as string,
       });
     } else if (entityType === "SHELTER") {
+      if (!matchesScopeOrg(item.orgId)) continue;
       shelters.push({
         id: item.id as string,
+        orgId: (item.orgId as string | undefined) ?? "org-north",
         name: item.name as string,
         areaLabel: item.areaLabel as string,
         isSample: false,
         createdAt: item.createdAt as string,
       });
     } else if (entityType === "REQUEST") {
+      if (!matchesScopeOrg(item.orgId)) continue;
       requestHeaders.set(item.id as string, {
         id: item.id as string,
+        orgId: (item.orgId as string | undefined) ?? "org-north",
         shelterId: item.shelterId as string,
         priority: item.priority as RequestPriority,
         neededBy: item.neededBy as string,
@@ -107,6 +121,11 @@ export async function listLiveDashboardData(tableName = getTableName()): Promise
         createdAt: item.createdAt as string,
         updatedAt: item.updatedAt as string,
       });
+      if (scope?.role === "coordinator" && Array.isArray(item.auditTrail)) {
+        for (const ev of item.auditTrail as AuditEvent[]) {
+          auditEvents.push(ev);
+        }
+      }
     } else if (entityType === "REQUEST_ITEM") {
       const reqId = item.requestId as string;
       const lines = requestLinesByReqId.get(reqId) ?? [];
@@ -118,8 +137,13 @@ export async function listLiveDashboardData(tableName = getTableName()): Promise
       });
       requestLinesByReqId.set(reqId, lines);
     } else if (entityType === "CLAIM") {
-      claims.push({
+      if (!matchesScopeOrg(item.orgId)) continue;
+      if (scope?.role === "volunteer" && item.ownerSub !== scope.userId) {
+        continue;
+      }
+      const claimObj: Claim = {
         id: item.id as string,
+        orgId: (item.orgId as string | undefined) ?? "org-north",
         collectionPointId: item.collectionPointId as string,
         shelterId: item.shelterId as string,
         requestId: item.requestId as string,
@@ -129,6 +153,8 @@ export async function listLiveDashboardData(tableName = getTableName()): Promise
         receivedQuantities: item.receivedQuantities as Claim["receivedQuantities"],
         receiptHistory: item.receiptHistory as Claim["receiptHistory"],
         receipt: item.receipt as Claim["receipt"],
+        deliveryAcknowledgement:
+          item.deliveryAcknowledgement as Claim["deliveryAcknowledgement"],
         status: item.status as ClaimStatus,
         lines: item.lines as ClaimLine[],
         idempotencyKey: item.idempotencyKey as string,
@@ -136,9 +162,27 @@ export async function listLiveDashboardData(tableName = getTableName()): Promise
         isSample: false,
         createdAt: item.createdAt as string,
         updatedAt: item.updatedAt as string,
-      });
+      };
+      claims.push(claimObj);
+      if (scope?.role === "coordinator") {
+        for (const sh of claimObj.statusHistory ?? []) {
+          auditEvents.push({
+            at: sh.at,
+            actor: sh.actor,
+            action: `CLAIM_${sh.status}`,
+            detail: claimObj.lines
+              .map((l) => `${l.quantity} ${l.itemType}`)
+              .join(", "),
+          });
+        }
+      }
     }
   }
+
+  const allowedPointIds = new Set(collectionPoints.map((cp) => cp.id));
+  const scopedInventory = scope
+    ? inventory.filter((inv) => allowedPointIds.has(inv.collectionPointId))
+    : inventory;
 
   const requests: ShelterRequest[] = [];
   for (const [id, header] of requestHeaders.entries()) {
@@ -151,18 +195,27 @@ export async function listLiveDashboardData(tableName = getTableName()): Promise
   collectionPoints.sort((a, b) => a.name.localeCompare(b.name));
   shelters.sort((a, b) => a.name.localeCompare(b.name));
   claims.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  auditEvents.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 
-  return { collectionPoints, inventory, shelters, requests, claims };
+  return {
+    collectionPoints,
+    inventory: scopedInventory,
+    shelters,
+    requests,
+    claims,
+    auditEvents: auditEvents.slice(0, 30),
+  };
 }
 
 export async function createCollectionPoint(
-  input: { name: string; areaLabel: string },
+  input: { name: string; areaLabel: string; orgId?: string },
   tableName = getTableName()
 ): Promise<CollectionPoint> {
   const doc = getDynamoDocClient();
   const now = new Date().toISOString();
   const record: CollectionPoint = {
     id: `cp-${randomUUID()}`,
+    orgId: input.orgId ?? "org-north",
     name: input.name,
     areaLabel: input.areaLabel,
     isSample: false,
@@ -186,13 +239,14 @@ export async function createCollectionPoint(
 }
 
 export async function createShelter(
-  input: { name: string; areaLabel: string },
+  input: { name: string; areaLabel: string; orgId?: string },
   tableName = getTableName()
 ): Promise<Shelter> {
   const doc = getDynamoDocClient();
   const now = new Date().toISOString();
   const record: Shelter = {
     id: `sh-${randomUUID()}`,
+    orgId: input.orgId ?? "org-north",
     name: input.name,
     areaLabel: input.areaLabel,
     isSample: false,
@@ -220,21 +274,29 @@ export async function addInventoryStock(
     collectionPointId: string;
     itemType: ItemType;
     quantityDelta: number;
+    orgId?: string;
   },
   tableName = getTableName()
 ): Promise<InventoryRecord> {
   const doc = getDynamoDocClient();
   const now = new Date().toISOString();
 
-  // Verify collection point exists
+  // Verify collection point exists and belongs to caller's organization
   const cpRes = await doc.send(
     new GetCommand({
       TableName: tableName,
       Key: { PK: `COLLECTION_POINT#${input.collectionPointId}`, SK: "METADATA" },
+      ConsistentRead: true,
     })
   );
   if (!cpRes.Item) {
     throw new Error("NOT_FOUND: Collection point does not exist.");
+  }
+  if (
+    input.orgId &&
+    ((cpRes.Item.orgId as string | undefined) ?? "org-north") !== input.orgId
+  ) {
+    throw new Error("FORBIDDEN: Cross-organization access denied.");
   }
 
   const res = await doc.send(
@@ -287,6 +349,7 @@ export async function createShelterRequest(
     notes?: string;
     items: Array<{ itemType: ItemType; requested: number }>;
     actor?: string;
+    orgId?: string;
   },
   tableName = getTableName()
 ): Promise<ShelterRequest> {
@@ -298,10 +361,16 @@ export async function createShelterRequest(
     new GetCommand({
       TableName: tableName,
       Key: { PK: `SHELTER#${input.shelterId}`, SK: "METADATA" },
+      ConsistentRead: true,
     })
   );
   if (!shelterRes.Item) {
     throw new Error("NOT_FOUND: Shelter does not exist.");
+  }
+  const shelterOrg =
+    (shelterRes.Item.orgId as string | undefined) ?? "org-north";
+  if (input.orgId && shelterOrg !== input.orgId) {
+    throw new Error("FORBIDDEN: Cross-organization access denied.");
   }
 
   // Deduplicate itemTypes by summing if repeated, or reject duplicates
@@ -316,6 +385,7 @@ export async function createShelterRequest(
   const reqId = `req-${randomUUID()}`;
   const header: Omit<ShelterRequest, "items"> = {
     id: reqId,
+    orgId: input.orgId ?? shelterOrg,
     shelterId: input.shelterId,
     priority: input.priority,
     neededBy: input.neededBy,
@@ -392,12 +462,31 @@ export async function reconfirmShelterRequest(
     priority?: RequestPriority;
     neededBy?: string;
     actor?: string;
+    orgId?: string;
     /** Optional override used only by automated tests to simulate stale timestamps */
     confirmedAt?: string;
   },
   tableName = getTableName()
 ): Promise<ShelterRequest> {
   const doc = getDynamoDocClient();
+  if (input.orgId) {
+    const existingReq = await doc.send(
+      new GetCommand({
+        TableName: tableName,
+        Key: { PK: `REQUEST#${input.requestId}`, SK: "METADATA" },
+        ConsistentRead: true,
+      })
+    );
+    if (!existingReq.Item) {
+      throw new Error("NOT_FOUND: Shelter request does not exist.");
+    }
+    if (
+      ((existingReq.Item.orgId as string | undefined) ?? "org-north") !==
+      input.orgId
+    ) {
+      throw new Error("FORBIDDEN: Cross-organization access denied.");
+    }
+  }
   const now = input.confirmedAt ?? new Date().toISOString();
   const actor = input.actor ?? "Coordinator (Local Demo)";
 
@@ -586,6 +675,7 @@ export async function resolveExistingIdempotentClaim(
 export async function createAtomicClaim(
   input: {
     ownerSub?: string;
+    orgId?: string;
     collectionPointId: string;
     shelterId: string;
     requestId: string;
@@ -596,6 +686,33 @@ export async function createAtomicClaim(
   tableName = getTableName()
 ): Promise<{ claim: Claim; idempotentReplay: boolean }> {
   const doc = getDynamoDocClient();
+  if (input.orgId) {
+    const [reqCheck, cpCheck] = await Promise.all([
+      doc.send(
+        new GetCommand({
+          TableName: tableName,
+          Key: { PK: `REQUEST#${input.requestId}`, SK: "METADATA" },
+          ConsistentRead: true,
+        })
+      ),
+      doc.send(
+        new GetCommand({
+          TableName: tableName,
+          Key: { PK: `COLLECTION_POINT#${input.collectionPointId}`, SK: "METADATA" },
+          ConsistentRead: true,
+        })
+      ),
+    ]);
+    if (!reqCheck.Item || !cpCheck.Item) {
+      throw new Error("NOT_FOUND: Request or collection point does not exist.");
+    }
+    if (
+      ((reqCheck.Item.orgId as string | undefined) ?? "org-north") !== input.orgId ||
+      ((cpCheck.Item.orgId as string | undefined) ?? "org-north") !== input.orgId
+    ) {
+      throw new Error("FORBIDDEN: Cross-organization access denied.");
+    }
+  }
   const payloadHash = computeClaimPayloadHash(input) + (input.ownerSub ?? "");
 
   // Fast-path strongly consistent idempotency check
@@ -613,6 +730,7 @@ export async function createAtomicClaim(
   const claimId = `claim-${randomUUID()}`;
   const claim: Claim = {
     ownerSub: input.ownerSub,
+    orgId: input.orgId ?? "org-north",
     id: claimId,
     collectionPointId: input.collectionPointId,
     shelterId: input.shelterId,
@@ -775,9 +893,12 @@ export async function createAtomicClaim(
 export async function transitionClaimStatus(
   input: {
     ownerSub?: string;
+    orgId?: string;
     claimId: string;
     targetStatus: "PICKED_UP" | "DELIVERED" | "CANCELLED";
     actor: string;
+    acknowledgedByLabel?: string;
+    acknowledgementNote?: string;
   },
   tableName = getTableName()
 ): Promise<Claim> {
@@ -786,6 +907,7 @@ export async function transitionClaimStatus(
     new GetCommand({
       TableName: tableName,
       Key: { PK: `CLAIM#${input.claimId}`, SK: "METADATA" },
+      ConsistentRead: true,
     })
   );
 
@@ -794,6 +916,13 @@ export async function transitionClaimStatus(
   }
 
   const current = toClaimModel(existingRes.Item);
+  if (
+    input.orgId &&
+    ((existingRes.Item.orgId as string | undefined) ?? "org-north") !==
+      input.orgId
+  ) {
+    throw new Error("FORBIDDEN: Cross-organization access denied.");
+  }
   if (input.ownerSub && current.ownerSub !== input.ownerSub) throw new Error("FORBIDDEN: Claim is not assigned to you.");
   const allowed: Record<ClaimStatus, ClaimStatus[]> = {
     CLAIMED: ["PICKED_UP", "CANCELLED"],
@@ -855,6 +984,17 @@ export async function transitionClaimStatus(
   const expectedCurrent =
     input.targetStatus === "DELIVERED" ? "PICKED_UP" : "CLAIMED";
 
+  const deliveryAcknowledgement =
+    input.targetStatus === "DELIVERED" && input.acknowledgedByLabel
+      ? {
+          acknowledgedByLabel: input.acknowledgedByLabel,
+          ...(input.acknowledgementNote ? { note: input.acknowledgementNote } : {}),
+          recordedAt: now,
+          recordedBy: input.actor,
+          selfReported: true as const,
+        }
+      : undefined;
+
   const transactItems = [
     {
       Update: {
@@ -862,7 +1002,8 @@ export async function transitionClaimStatus(
         Key: { PK: `CLAIM#${input.claimId}`, SK: "METADATA" },
         UpdateExpression:
           "SET #status = :target, updatedAt = :now, statusHistory = list_append(statusHistory, :evt)" +
-          (input.targetStatus === "DELIVERED" ? ", receipt = :receipt" : ""),
+          (input.targetStatus === "DELIVERED" ? ", receipt = :receipt" : "") +
+          (deliveryAcknowledgement ? ", deliveryAcknowledgement = :ack" : ""),
         ConditionExpression: (input.targetStatus === "DELIVERED" ? "#status = :expected AND attribute_not_exists(receiptVersion)" : "#status = :expected") + (input.ownerSub ? " AND ownerSub = :owner" : ""),
         ExpressionAttributeNames: { "#status": "status" },
         ExpressionAttributeValues: {
@@ -872,6 +1013,7 @@ export async function transitionClaimStatus(
           ":evt": [event],
           ...(input.ownerSub ? { ":owner": input.ownerSub } : {}),
           ...(input.targetStatus === "DELIVERED" ? { ":receipt": { recordedAt: now, recordedBy: input.actor, type: "SELF_REPORTED_FULL", lines: current.lines } } : {}),
+          ...(deliveryAcknowledgement ? { ":ack": deliveryAcknowledgement } : {}),
         },
       },
     },
@@ -959,6 +1101,7 @@ export async function transitionClaimStatus(
       updatedAt: now,
       statusHistory: [...current.statusHistory, event],
       ...(input.targetStatus === "DELIVERED" ? { receipt: { recordedAt: now, recordedBy: input.actor, type: "SELF_REPORTED_FULL" as const, lines: current.lines } } : {}),
+      ...(deliveryAcknowledgement ? { deliveryAcknowledgement } : {}),
     };
   } catch (err: unknown) {
     if (
@@ -981,6 +1124,7 @@ export async function proposeRequestItemChange(
     itemType: ItemType;
     proposedRequested: number;
     actor: string;
+    orgId?: string;
   },
   tableName = getTableName()
 ): Promise<{
@@ -1011,6 +1155,13 @@ export async function proposeRequestItemChange(
 
   if (!headerRes.Item || !lineRes.Item) {
     throw new Error("NOT_FOUND: Shelter request or item line does not exist.");
+  }
+  if (
+    input.orgId &&
+    ((headerRes.Item.orgId as string | undefined) ?? "org-north") !==
+      input.orgId
+  ) {
+    throw new Error("FORBIDDEN: Cross-organization access denied.");
   }
 
   const header = headerRes.Item;
@@ -1228,6 +1379,7 @@ export async function withdrawPendingNeedChange(
     requestId: string;
     itemType: ItemType;
     actor: string;
+    orgId?: string;
   },
   tableName = getTableName()
 ): Promise<{
@@ -1247,6 +1399,13 @@ export async function withdrawPendingNeedChange(
 
   if (!headerRes.Item) {
     throw new Error("NOT_FOUND: Shelter request does not exist.");
+  }
+  if (
+    input.orgId &&
+    ((headerRes.Item.orgId as string | undefined) ?? "org-north") !==
+      input.orgId
+  ) {
+    throw new Error("FORBIDDEN: Cross-organization access denied.");
   }
 
   const header = headerRes.Item;
