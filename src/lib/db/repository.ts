@@ -917,26 +917,23 @@ export async function createAtomicClaim(
     ]),
   ];
 
-  try {
-    await doc.send(new TransactWriteCommand({ TransactItems: transactItems }));
-    return { claim, idempotentReplay: false };
-  } catch (err: unknown) {
-    if (
-      err &&
-      typeof err === "object" &&
-      "name" in err &&
-      err.name === "TransactionCanceledException"
-    ) {
-      const reasons =
-        "CancellationReasons" in err &&
-        Array.isArray((err as { CancellationReasons?: unknown[] }).CancellationReasons)
-          ? (err as { CancellationReasons: Array<{ Code?: string }> }).CancellationReasons
-          : [];
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await doc.send(new TransactWriteCommand({ TransactItems: transactItems }));
+      return { claim, idempotentReplay: false };
+    } catch (err: unknown) {
+      if (
+        err &&
+        typeof err === "object" &&
+        "name" in err &&
+        err.name === "TransactionCanceledException"
+      ) {
+        const reasons =
+          "CancellationReasons" in err &&
+          Array.isArray((err as { CancellationReasons?: unknown[] }).CancellationReasons)
+            ? (err as { CancellationReasons: Array<{ Code?: string }> }).CancellationReasons
+            : [];
 
-      // A competing same-key transaction can make an inventory condition fail,
-      // even when DynamoDB does not report the idempotency item as the cause.
-      // Check for its committed record before classifying any cancellation.
-      {
         const resolved = await resolveExistingIdempotentClaim(
           doc,
           tableName,
@@ -947,35 +944,47 @@ export async function createAtomicClaim(
         if (resolved) {
           return resolved;
         }
+
+        if (
+          attempt === 0 &&
+          reasons.some((r) => r?.Code === "TransactionConflict")
+        ) {
+          await new Promise((r) => setTimeout(r, 80 + Math.floor(Math.random() * 60)));
+          continue;
+        }
+
         if (reasons[1]?.Code === "ConditionalCheckFailed") {
           throw new Error(
             "CONFLICT: Concurrent claim attempt with this idempotency key did not complete; retry with the same key without creating a second reservation."
           );
         }
-      }
 
-      // Check if request/shelter mismatch occurred
-      if (reasons[0]?.Code === "ConditionalCheckFailed") {
-        const reqRes = await doc.send(
-          new GetCommand({
-            TableName: tableName,
-            Key: { PK: `REQUEST#${input.requestId}`, SK: "METADATA" },
-          })
-        );
-        if (!reqRes.Item) {
-          throw new Error("NOT_FOUND: Shelter request does not exist.");
+        // Check if request/shelter mismatch occurred
+        if (reasons[0]?.Code === "ConditionalCheckFailed") {
+          const reqRes = await doc.send(
+            new GetCommand({
+              TableName: tableName,
+              Key: { PK: `REQUEST#${input.requestId}`, SK: "METADATA" },
+            })
+          );
+          if (!reqRes.Item) {
+            throw new Error("NOT_FOUND: Shelter request does not exist.");
+          }
+          throw new Error(
+            "INVALID_INPUT: Request does not belong to the selected shelter."
+          );
         }
+
         throw new Error(
-          "INVALID_INPUT: Request does not belong to the selected shelter."
+          "CONFLICT: Available stock or shelter demand may have changed. Refresh and retry using the same claim attempt."
         );
       }
-
-      throw new Error(
-        "CONFLICT: Available stock or shelter demand may have changed. Refresh and retry using the same claim attempt."
-      );
+      throw err;
     }
-    throw err;
   }
+  throw new Error(
+    "CONFLICT: Available stock or shelter demand may have changed. Refresh and retry using the same claim attempt."
+  );
 }
 
 export async function transitionClaimStatus(

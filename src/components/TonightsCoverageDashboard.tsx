@@ -40,9 +40,10 @@ import {
 } from "./AwsInspectorRail";
 import { CoverageVisualBar } from "./CoverageVisualBar";
 import { AlertIcon, ClockIcon, DatabaseIcon, PackageIcon, ShieldIcon, TruckIcon } from "./Icons";
+import { InvariantAuditPanel } from "./InvariantAuditPanel";
+import { type NavTab, SidebarNav } from "./SidebarNav";
 
 type DataMode = "live" | "sample";
-type WorkspaceTab = "coverage" | "runs" | "exceptions" | "points" | "audit";
 
 interface AuthUserView {
   userId: string;
@@ -87,11 +88,20 @@ function formatDateTime(iso: string, timeZone: string): string {
   }
 }
 
+function formatRelativeDeadline(iso: string, now: Date): string {
+  const diffMin = Math.round((Date.parse(iso) - now.getTime()) / 60_000);
+  const absMin = Math.abs(diffMin);
+  const h = Math.floor(absMin / 60);
+  const m = absMin % 60;
+  const span = h > 0 ? `${h}h ${m}m` : `${m}m`;
+  return diffMin < 0 ? `Overdue by ${span}` : `Due in ${span}`;
+}
+
 export function TonightsCoverageDashboard() {
   const receiptOperationIds = useRef<Record<string, string>>({});
   const claimOperationIds = useRef<Record<string, string>>({});
   const [mode, setMode] = useState<DataMode>("sample");
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>("coverage");
+  const [activeTab, setActiveTab] = useState<NavTab>("coverage");
   const [traces, setTraces] = useState<OperationTraceEntry[]>([]);
   const [health, setHealth] = useState<AwsHealthSnapshot | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
@@ -1238,9 +1248,24 @@ export function TonightsCoverageDashboard() {
         </div>
       </nav>
 
-      <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <div className="min-w-0 lg:col-span-8">
+      <div className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
+        <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
+          <SidebarNav
+            activeTab={activeTab}
+            onSelectTab={setActiveTab}
+            mode={mode}
+            onSelectMode={setMode}
+            authUser={authUser}
+            onLogout={() => void handleLogout()}
+            counts={{
+              coverage: rankedItems.length,
+              runs: mode === "sample" ? sampleClaims.length : liveClaims.length,
+              exceptions: exceptionQueueItems.length,
+              points: activeCollectionPoints.length,
+              audit: auditEvents.length,
+            }}
+          />
+          <div className="min-w-0 flex-1">
         {/* Data Source Context Notice */}
         {mode === "sample" ? (
           <div
@@ -1591,8 +1616,10 @@ export function TonightsCoverageDashboard() {
           </section>
         )}
 
-        {/* Collapsible Live Coordinator Forms */}
-        {mode === "live" && viewerRole === "coordinator" && showManagePanel && (
+        {/* Collapsible Live Coordinator Forms (or dedicated Setup tab) */}
+        {mode === "live" &&
+          viewerRole === "coordinator" &&
+          (showManagePanel || activeTab === "manage") && (
           <section
             aria-label="Manage live inventory and requests"
             className="mb-8 grid grid-cols-1 gap-4 md:grid-cols-2"
@@ -2123,7 +2150,14 @@ export function TonightsCoverageDashboard() {
                       )}
                     </div>
                     <p className="mt-1 text-xs text-stone-500">
-                      {item.shelter.areaLabel}
+                      {item.shelter.areaLabel} ·{" "}
+                      <span
+                        className={`font-semibold ${
+                          item.isPastDue ? "text-rose-700" : "text-stone-700"
+                        }`}
+                      >
+                        {formatRelativeDeadline(item.request.neededBy, referenceNow)}
+                      </span>
                     </p>
                   </div>
 
@@ -2748,39 +2782,46 @@ export function TonightsCoverageDashboard() {
           );
         })()}
 
-        {/* Coordinator Audit Log */}
-        {mode === "live" &&
-          viewerRole === "coordinator" &&
-          activeTab === "audit" &&
-          auditEvents.length > 0 && (
-          <section aria-label="Audit history" className="mt-10">
-            <h2 className="text-lg font-semibold tracking-tight text-stone-900">
-              Protected Audit History ({auditEvents.length})
-            </h2>
-            <p className="mt-1 text-xs text-stone-500">
-              Server-recorded actions derived from verified Cognito identities.
-            </p>
-            <div className="mt-3 divide-y divide-stone-200 rounded-2xl border border-stone-200 bg-white text-xs shadow-xs">
-              {auditEvents.slice(0, 12).map((ev, idx) => (
-                <div
-                  key={`${ev.at}-${ev.action}-${idx}`}
-                  className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5"
-                >
-                  <div>
-                    <span className="font-semibold text-stone-900">
-                      {ev.action}
-                    </span>{" "}
-                    <span className="text-stone-600">by {ev.actor}</span>
-                    {ev.detail && (
-                      <span className="text-stone-500"> · {ev.detail}</span>
-                    )}
-                  </div>
-                  <span className="tabular-nums text-[11px] text-stone-400">
-                    {new Date(ev.at).toLocaleString()}
-                  </span>
+        {/* Live Accounting Invariant Audit & Protected Audit Log */}
+        {activeTab === "audit" && (
+          <section aria-label="Audit and invariants" className="space-y-6">
+            <InvariantAuditPanel
+              collectionPoints={activeCollectionPoints}
+              inventory={activeInventory}
+              shelters={activeShelters}
+              requests={activeRequests}
+            />
+            {mode === "live" && viewerRole === "coordinator" && auditEvents.length > 0 && (
+              <div>
+                <h2 className="text-lg font-semibold tracking-tight text-stone-900">
+                  Protected Audit History ({auditEvents.length})
+                </h2>
+                <p className="mt-1 text-xs text-stone-500">
+                  Server-recorded actions derived from verified Cognito identities.
+                </p>
+                <div className="mt-3 divide-y divide-stone-200 rounded-2xl border border-stone-200 bg-white text-xs shadow-xs">
+                  {auditEvents.slice(0, 12).map((ev, idx) => (
+                    <div
+                      key={`${ev.at}-${ev.action}-${idx}`}
+                      className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5"
+                    >
+                      <div>
+                        <span className="font-semibold text-stone-900">
+                          {ev.action}
+                        </span>{" "}
+                        <span className="text-stone-600">by {ev.actor}</span>
+                        {ev.detail && (
+                          <span className="text-stone-500"> · {ev.detail}</span>
+                        )}
+                      </div>
+                      <span className="tabular-nums text-[11px] text-stone-400">
+                        {new Date(ev.at).toLocaleString()}
+                      </span>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
+              </div>
+            )}
           </section>
         )}
 
@@ -2856,7 +2897,7 @@ export function TonightsCoverageDashboard() {
         )}
           </div>
 
-          <div className="lg:col-span-4">
+          <div className="w-full shrink-0 lg:w-80">
             <AwsInspectorRail
               mode={mode}
               authUser={authUser}
