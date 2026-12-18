@@ -7,8 +7,8 @@
 body {
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI",
     Roboto, system-ui, sans-serif;
-  background-color: #f6f4f0;
-  color: #1c1917;
+  background-color: #f5f2eb;
+  color: #18181b;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
@@ -23,23 +23,10 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-.dashboard-intro {
-  background: radial-gradient(circle at 92% 12%, rgba(181, 214, 195, 0.65), transparent 38%), linear-gradient(135deg, #f1f8f0, #fcfaf5 72%);
-}
-
-.dashboard-card {
-  box-shadow: 0 8px 28px -24px rgba(28, 45, 37, 0.45);
-}
-
-@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
-  .dashboard-card { transition: box-shadow 180ms ease-out, transform 180ms ease-out; }
-  .dashboard-card:hover { transform: translateY(-2px); box-shadow: 0 14px 30px -22px rgba(28, 45, 37, 0.4); }
-}
-
 /* Instant pointer-down tactile feedback */
 .btn-tactile {
   transition: transform 100ms ease-out, background-color 150ms ease,
-    border-color 150ms ease;
+    border-color 150ms ease, box-shadow 150ms ease;
 }
 
 .btn-tactile:active:not(:disabled) {
@@ -48,7 +35,7 @@ body {
 
 /* Translucent sticky navigation bar */
 .chrome-translucent {
-  background-color: rgba(246, 244, 240, 0.82);
+  background-color: rgba(245, 242, 235, 0.85);
   backdrop-filter: blur(16px) saturate(160%);
   -webkit-backdrop-filter: blur(16px) saturate(160%);
 }
@@ -64,7 +51,7 @@ body {
 
 @media (prefers-reduced-transparency: reduce) {
   .chrome-translucent {
-    background-color: #f6f4f0;
+    background-color: #f5f2eb;
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
@@ -78,5 +65,18 @@ body {
   .chrome-translucent {
     background-color: #ffffff;
     border-bottom-color: #000000;
+  }
+}
+
+@media print {
+  body {
+    background-color: #ffffff !important;
+    color: #000000 !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
   }
 }

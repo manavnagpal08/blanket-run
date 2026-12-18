@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   calculatePointCoverageForRequest,
+  calculateSplitCoveragePlan,
   isRequestPastDue,
   isRequestStale,
   rankTonightsCoverage,
@@ -148,5 +149,24 @@ describe("Blanket Run Phase 1 coverage & accounting", () => {
         }).success
       ).toBe(false);
     }
+  });
+
+  it("computes multi-point split coverage plan when one point cannot cover all demand", () => {
+    const cedarRequest = SAMPLE_REQUESTS.find(
+      (r) => r.id === "req-sample-cedar-1"
+    )!;
+    // Cedar needs 20 blankets & 10 jackets; Northside has 30b/5j, Oakwood has 12b/6j
+    const plan = calculateSplitCoveragePlan(
+      cedarRequest,
+      SAMPLE_COLLECTION_POINTS,
+      SAMPLE_INVENTORY
+    );
+    expect(plan.legs).toHaveLength(2);
+    expect(plan.legs[0].collectionPoint.id).toBe("cp-sample-northside");
+    expect(plan.legs[0].totalUnits).toBe(25);
+    expect(plan.legs[1].collectionPoint.id).toBe("cp-sample-oakwood");
+    expect(plan.legs[1].items).toEqual([{ itemType: "jackets", quantity: 5 }]);
+    expect(plan.totalCoveredUnits).toBe(30);
+    expect(plan.totalRemainingUncovered).toBe(0);
   });
 });

@@ -30,6 +30,7 @@ export interface InventoryRecord {
   available: number;
   reserved: number;
   delivered: number;
+  conditionNote?: string;
   updatedAt: string;
 }
 

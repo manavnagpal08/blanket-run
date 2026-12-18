@@ -232,3 +232,99 @@ export function rankTonightsCoverage(params: {
     };
   });
 }
+
+export interface SplitCoverageLeg {
+  collectionPoint: CollectionPoint;
+  items: Array<{ itemType: ItemType; quantity: number }>;
+  totalUnits: number;
+}
+
+export interface SplitCoveragePlan {
+  legs: SplitCoverageLeg[];
+  totalCoveredUnits: number;
+  remainingUncoveredByItem: Record<ItemType, number>;
+  totalRemainingUncovered: number;
+}
+
+/**
+ * Computes a greedy multi-point split coverage plan when a single collection point
+ * cannot cover all outstanding demand. Ranked by most remaining units covered first,
+ * breaking ties deterministically by collection point name.
+ */
+export function calculateSplitCoveragePlan(
+  request: ShelterRequest,
+  collectionPoints: CollectionPoint[],
+  inventory: InventoryRecord[]
+): SplitCoveragePlan {
+  const remaining: Record<ItemType, number> = { blankets: 0, jackets: 0 };
+  for (const line of request.items) {
+    remaining[line.itemType] = Math.max(0, getOutstandingQuantity(line));
+  }
+
+  const availMap = new Map<string, Record<ItemType, number>>();
+  for (const cp of collectionPoints) {
+    availMap.set(cp.id, { blankets: 0, jackets: 0 });
+  }
+  for (const inv of inventory) {
+    const entry = availMap.get(inv.collectionPointId);
+    if (entry) {
+      entry[inv.itemType] = inv.available;
+    }
+  }
+
+  const remainingPoints = [...collectionPoints];
+  const legs: SplitCoverageLeg[] = [];
+
+  while (remainingPoints.length > 0 && remaining.blankets + remaining.jackets > 0) {
+    let bestIdx = -1;
+    let bestTotal = 0;
+
+    for (let i = 0; i < remainingPoints.length; i += 1) {
+      const cp = remainingPoints[i]!;
+      const avail = availMap.get(cp.id)!;
+      const cover =
+        Math.min(avail.blankets, remaining.blankets) +
+        Math.min(avail.jackets, remaining.jackets);
+      if (
+        cover > bestTotal ||
+        (cover === bestTotal &&
+          cover > 0 &&
+          bestIdx !== -1 &&
+          cp.name.localeCompare(remainingPoints[bestIdx]!.name) < 0)
+      ) {
+        bestTotal = cover;
+        bestIdx = i;
+      }
+    }
+
+    if (bestIdx === -1 || bestTotal === 0) break;
+
+    const chosen = remainingPoints.splice(bestIdx, 1)[0]!;
+    const avail = availMap.get(chosen.id)!;
+    const legItems: Array<{ itemType: ItemType; quantity: number }> = [];
+
+    for (const itemType of ["blankets", "jackets"] as const) {
+      const qty = Math.min(avail[itemType], remaining[itemType]);
+      if (qty > 0) {
+        legItems.push({ itemType, quantity: qty });
+        remaining[itemType] -= qty;
+      }
+    }
+
+    legs.push({
+      collectionPoint: chosen,
+      items: legItems,
+      totalUnits: bestTotal,
+    });
+  }
+
+  const totalCoveredUnits = legs.reduce((s, l) => s + l.totalUnits, 0);
+  const totalRemainingUncovered = remaining.blankets + remaining.jackets;
+
+  return {
+    legs,
+    totalCoveredUnits,
+    remainingUncoveredByItem: remaining,
+    totalRemainingUncovered,
+  };
+}

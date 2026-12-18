@@ -2,11 +2,13 @@ import { randomUUID } from "node:crypto";
 import { DeleteCommand } from "@aws-sdk/lib-dynamodb";
 import { afterAll, describe, expect, it } from "vitest";
 import { POST as postLogin } from "@/app/api/auth/login/route";
+import { POST as postLogout } from "@/app/api/auth/logout/route";
 import { POST as postClaim } from "@/app/api/claims/route";
 import { POST as postTransition } from "@/app/api/claims/[id]/transition/route";
 import { POST as postCollectionPoint } from "@/app/api/collection-points/route";
 import { GET as getDashboard } from "@/app/api/dashboard/route";
 import { POST as postInventory } from "@/app/api/inventory/route";
+import { POST as postWriteOff } from "@/app/api/inventory/write-off/route";
 import { POST as postChangeNeed } from "@/app/api/requests/[id]/change-need/route";
 import { POST as postRequest } from "@/app/api/requests/route";
 import { POST as postShelter } from "@/app/api/shelters/route";
@@ -395,14 +397,78 @@ describe("Phase 4 Security: Cognito Auth, Sessions, CSRF, RBAC, Org & Object Iso
     );
 
     // Verify DynamoDB inventory was NOT altered by denied requests (15 - 6 = 9 available, 6 delivered)
-    const snap = await listLiveDashboardData(tableName);
-    const inv = snap.inventory.find(
+    let snap = await listLiveDashboardData(tableName);
+    let inv = snap.inventory.find(
       (i) => i.collectionPointId === cp.id && i.itemType === "blankets"
     )!;
     expect(inv.totalReceived).toBe(15);
     expect(inv.available).toBe(9);
     expect(inv.reserved).toBe(0);
     expect(inv.delivered).toBe(6);
+
+    // Coordinator writes off 2 damaged blankets -> 7 available, 2 writtenOff
+    const woRes = await postWriteOff(
+      new Request("http://localhost/api/inventory/write-off", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: coord.cookieHeader,
+          "X-CSRF-Token": coord.csrfToken,
+        },
+        body: JSON.stringify({
+          collectionPointId: cp.id,
+          itemType: "blankets",
+          quantity: 2,
+          reason: "Water damage in transit",
+        }),
+      })
+    );
+    expect(woRes.status).toBe(200);
+    const woInv = (await woRes.json()).inventory;
+    expect(woInv.available).toBe(7);
+    expect(woInv.writtenOff).toBe(2);
+    expect(woInv.available + woInv.reserved + woInv.delivered + woInv.writtenOff).toBe(15);
+
+    // Write-off exceeding available stock fails with 409 Conflict
+    const badWoRes = await postWriteOff(
+      new Request("http://localhost/api/inventory/write-off", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: coord.cookieHeader,
+          "X-CSRF-Token": coord.csrfToken,
+        },
+        body: JSON.stringify({
+          collectionPointId: cp.id,
+          itemType: "blankets",
+          quantity: 99,
+          reason: "Too high",
+        }),
+      })
+    );
+    expect(badWoRes.status).toBe(409);
+
+    // Logout revokes session in DynamoDB immediately
+    const logoutRes = await postLogout(
+      new Request("http://localhost/api/auth/logout", {
+        method: "POST",
+        headers: { Cookie: coord.cookieHeader },
+      })
+    );
+    expect(logoutRes.status).toBe(200);
+
+    const afterLogout = await getDashboard(
+      new Request("http://localhost/api/dashboard", {
+        headers: { Cookie: coord.cookieHeader },
+      })
+    );
+    expect(afterLogout.status).toBe(401);
+
+    snap = await listLiveDashboardData(tableName);
+    inv = snap.inventory.find(
+      (i) => i.collectionPointId === cp.id && i.itemType === "blankets"
+    )!;
+    expect(inv.available).toBe(7);
   }, 45_000);
 
   it("enforces sliding-window rate limits", () => {

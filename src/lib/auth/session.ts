@@ -1,5 +1,7 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { DeleteCommand, GetCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
 import { createRemoteJWKSet, jwtVerify, SignJWT } from "jose";
+import { getDynamoDocClient, getTableName } from "@/lib/db/client";
 
 export type UserRole = "coordinator" | "volunteer";
 
@@ -8,6 +10,7 @@ export interface VerifiedUser {
   email: string;
   role: UserRole;
   orgId: string;
+  sid?: string;
   exp?: number;
 }
 
@@ -96,12 +99,49 @@ export async function createSessionToken(
     email: user.email,
     role: user.role,
     orgId: user.orgId,
+    ...(user.sid ? { sid: user.sid } : {}),
   })
     .setProtectedHeader({ alg: "HS256" })
     .setSubject(user.userId)
     .setIssuedAt()
     .setExpirationTime(`${ttlSeconds}s`)
     .sign(key);
+}
+
+export async function createPersistedSession(
+  user: VerifiedUser,
+  ttlSeconds = SESSION_TTL_SECONDS
+): Promise<{ token: string; sid: string }> {
+  const sid = randomUUID();
+  const doc = getDynamoDocClient();
+  const nowSec = Math.floor(Date.now() / 1000);
+  await doc.send(
+    new PutCommand({
+      TableName: getTableName(),
+      Item: {
+        PK: `SESSION#${sid}`,
+        SK: "METADATA",
+        entityType: "SESSION",
+        sid,
+        userId: user.userId,
+        orgId: user.orgId,
+        ttl: nowSec + ttlSeconds,
+        createdAt: new Date().toISOString(),
+      },
+    })
+  );
+  const token = await createSessionToken({ ...user, sid }, ttlSeconds);
+  return { token, sid };
+}
+
+export async function revokePersistedSession(sid: string): Promise<void> {
+  const doc = getDynamoDocClient();
+  await doc.send(
+    new DeleteCommand({
+      TableName: getTableName(),
+      Key: { PK: `SESSION#${sid}`, SK: "METADATA" },
+    })
+  );
 }
 
 export async function verifySessionToken(
@@ -131,6 +171,7 @@ export async function verifySessionToken(
       email,
       role,
       orgId,
+      sid: typeof payload.sid === "string" ? payload.sid : undefined,
       exp: payload.exp,
     };
   } catch {
@@ -201,6 +242,19 @@ export async function requireAuth(
   }
 
   const user = await verifySessionToken(token);
+  if (user.sid) {
+    const doc = getDynamoDocClient();
+    const sessRes = await doc.send(
+      new GetCommand({
+        TableName: getTableName(),
+        Key: { PK: `SESSION#${user.sid}`, SK: "METADATA" },
+        ConsistentRead: true,
+      })
+    );
+    if (!sessRes.Item) {
+      throw new Error("UNAUTHORIZED: Session has been revoked.");
+    }
+  }
 
   if (
     requireCsrf &&

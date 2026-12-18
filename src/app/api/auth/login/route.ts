@@ -9,7 +9,7 @@ import {
   CSRF_COOKIE_NAME,
   SESSION_COOKIE_NAME,
   SESSION_TTL_SECONDS,
-  createSessionToken,
+  createPersistedSession,
   generateCsrfToken,
   verifyCognitoIdToken,
 } from "@/lib/auth/session";
@@ -70,7 +70,7 @@ export async function POST(request: Request) {
     }
 
     const user = await verifyCognitoIdToken(idToken);
-    const sessionToken = await createSessionToken(user);
+    const { token: sessionToken } = await createPersistedSession(user);
     const csrfToken = generateCsrfToken();
     const isProd = process.env.NODE_ENV === "production";
 

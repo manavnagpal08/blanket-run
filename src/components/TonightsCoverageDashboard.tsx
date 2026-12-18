@@ -1,7 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { rankTonightsCoverage, summarizeDemand, filterCoverageItems } from "@/lib/coverage";
+import {
+  calculateSplitCoveragePlan,
+  filterCoverageItems,
+  rankTonightsCoverage,
+  summarizeDemand,
+} from "@/lib/coverage";
 import { coverageCsv } from "@/lib/coverage-export";
 import { buildHandoff } from "@/lib/handoff";
 import { isSnapshotRecent } from "@/lib/snapshot";
@@ -112,6 +117,15 @@ export function TonightsCoverageDashboard() {
   const [needAdjustQtyByReq, setNeedAdjustQtyByReq] = useState<
     Record<string, string>
   >({});
+  const [invConditionNote, setInvConditionNote] = useState("");
+  const [writeOffQty, setWriteOffQty] = useState("1");
+  const [writeOffReason, setWriteOffReason] = useState("");
+  const [customClaimQty, setCustomClaimQty] = useState<
+    Record<string, Partial<Record<ItemType, string>>>
+  >({});
+  const [showArchivedClaims, setShowArchivedClaims] = useState(false);
+  const [ackLabelByClaim, setAckLabelByClaim] = useState<Record<string, string>>({});
+  const [printClaimId, setPrintClaimId] = useState<string | null>(null);
 
   // Coordinator form states (Live mode)
   const [cpName, setCpName] = useState("");
@@ -346,10 +360,29 @@ export function TonightsCoverageDashboard() {
       collectionPointId: invCpId,
       itemType: invItem,
       quantityDelta: qty,
+      ...(invConditionNote.trim() ? { conditionNote: invConditionNote.trim() } : {}),
     });
     if (res?.inventory) {
+      setInvConditionNote("");
       setActionMessage(
         `Added ${qty} ${invItem} to DynamoDB inventory (available: ${res.inventory.available}).`
+      );
+    }
+  }
+
+  async function handleWriteOffStock(e: React.FormEvent) {
+    e.preventDefault();
+    const quantity = Number(writeOffQty);
+    const res = await postJson("/api/inventory/write-off", {
+      collectionPointId: invCpId,
+      itemType: invItem,
+      quantity,
+      reason: writeOffReason,
+    });
+    if (res?.inventory) {
+      setWriteOffReason("");
+      setActionMessage(
+        `Wrote off ${quantity} ${invItem} (${res.inventory.available} available remaining).`
       );
     }
   }
@@ -456,8 +489,12 @@ export function TonightsCoverageDashboard() {
     claimId: string,
     targetStatus: Exclude<ClaimStatus, "CLAIMED">
   ) {
+    const ack = ackLabelByClaim[claimId]?.trim();
     const res = await postJson(`/api/claims/${claimId}/transition`, {
       targetStatus,
+      ...(targetStatus === "DELIVERED" && ack
+        ? { acknowledgedByLabel: ack }
+        : {}),
     });
     if (res?.claim) {
       setActionMessage(`Claim updated to ${res.claim.status} in DynamoDB.`);
@@ -971,12 +1008,60 @@ export function TonightsCoverageDashboard() {
                     className={`tabular-nums rounded-xl border border-stone-300 px-2.5 py-2 text-xs ${focusRing}`}
                   />
                 </div>
+                <input
+                  type="text"
+                  maxLength={120}
+                  aria-label="Condition note (optional)"
+                  placeholder="Condition note (optional, e.g. heavy wool, clean)"
+                  value={invConditionNote}
+                  onChange={(e) => setInvConditionNote(e.target.value)}
+                  className={`rounded-xl border border-stone-300 px-3 py-2 text-xs ${focusRing}`}
+                />
                 <button
                   type="submit"
                   disabled={submitting || livePoints.length === 0}
                   className={`btn-tactile self-start rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-2 text-xs font-semibold text-stone-900 hover:bg-stone-100 disabled:opacity-50 ${focusRing}`}
                 >
                   Add Stock
+                </button>
+              </form>
+
+              <form
+                onSubmit={handleWriteOffStock}
+                className="mt-4 flex flex-col gap-2 border-t border-stone-100 pt-4"
+              >
+                <p className="text-xs font-semibold text-stone-700">
+                  Write Off Damaged / Unusable Stock
+                </p>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <input
+                    type="number"
+                    min={1}
+                    step={1}
+                    required
+                    aria-label="Write-off quantity"
+                    value={writeOffQty}
+                    onChange={(e) => setWriteOffQty(e.target.value)}
+                    className={`tabular-nums rounded-xl border border-stone-300 px-2.5 py-2 text-xs ${focusRing}`}
+                  />
+                  <input
+                    type="text"
+                    required
+                    minLength={3}
+                    maxLength={160}
+                    aria-label="Write-off reason"
+                    placeholder="Reason (e.g. water damaged)"
+                    value={writeOffReason}
+                    onChange={(e) => setWriteOffReason(e.target.value)}
+                    className={`sm:col-span-2 rounded-xl border border-stone-300 px-3 py-2 text-xs ${focusRing}`}
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={submitting || livePoints.length === 0}
+                  className={`btn-tactile self-start rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50 ${focusRing}`}
+                >
+                  Record Write-Off
                 </button>
               </form>
             </div>
@@ -1511,33 +1596,115 @@ export function TonightsCoverageDashboard() {
                         </tbody>
                       </table>
 
-                      {mode === "live" &&
-                        activeCoverage.totalCoveredUnits > 0 && (
-                          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-stone-200 pt-3">
-                            <button
-                              type="button"
-                              disabled={submitting || !snapshotRecent || !viewerSubject}
-                              onClick={() =>
-                                void handleClaimCoverage({
-                                  collectionPointId:
-                                    activeCoverage.collectionPoint.id,
-                                  shelterId: item.shelter.id,
-                                  requestId: item.request.id,
-                                  lines: activeCoverage.items
-                                    .filter((l) => l.suggestedCover > 0)
-                                    .map((l) => ({
-                                      itemType: l.itemType,
-                                      quantity: l.suggestedCover,
-                                    })),
-                                })
-                              }
-                              className={`btn-tactile rounded-xl bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 ${focusRing}`}
-                            >
-                              Reserve Suggested Pickup (
-                              {activeCoverage.totalCoveredUnits} units)
-                            </button>
+                      {activeCoverage.totalShortageUnits > 0 && (() => {
+                        const splitPlan = calculateSplitCoveragePlan(
+                          item.request,
+                          activeCollectionPoints,
+                          activeInventory
+                        );
+                        if (splitPlan.legs.length <= 1) return null;
+                        return (
+                          <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs text-emerald-950">
+                            <p className="font-semibold">
+                              Multi-Point Split Coverage Suggestion ({splitPlan.totalCoveredUnits} units across {splitPlan.legs.length} points)
+                            </p>
+                            <ul className="mt-1 space-y-0.5 text-[11px] text-emerald-900">
+                              {splitPlan.legs.map((leg, idx) => (
+                                <li key={leg.collectionPoint.id}>
+                                  Leg {idx + 1}: <strong>{leg.collectionPoint.name}</strong> —{" "}
+                                  {leg.items.map((l) => `${l.quantity} ${l.itemType}`).join(", ")}
+                                </li>
+                              ))}
+                            </ul>
+                            {splitPlan.totalRemainingUncovered > 0 && (
+                              <p className="mt-1 text-[11px] text-rose-800">
+                                Remaining uncovered across all points:{" "}
+                                {splitPlan.totalRemainingUncovered} units
+                              </p>
+                            )}
                           </div>
-                        )}
+                        );
+                      })()}
+
+                      {mode === "live" &&
+                        activeCoverage.totalCoveredUnits > 0 && (() => {
+                          const reqCustom = customClaimQty[item.request.id] ?? {};
+                          const customLines = activeCoverage.items
+                            .filter((l) => l.suggestedCover > 0)
+                            .map((l) => {
+                              const raw = reqCustom[l.itemType];
+                              const qty =
+                                raw !== undefined
+                                  ? Math.min(l.suggestedCover, Math.max(0, Math.floor(Number(raw) || 0)))
+                                  : l.suggestedCover;
+                              return { itemType: l.itemType, quantity: qty, max: l.suggestedCover };
+                            })
+                            .filter((l) => l.quantity > 0);
+                          const customTotal = customLines.reduce((s, l) => s + l.quantity, 0);
+
+                          return (
+                            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-stone-200 pt-3">
+                              <div className="flex flex-wrap items-center gap-2 text-xs">
+                                <span className="font-medium text-stone-600">Claim qty:</span>
+                                {activeCoverage.items
+                                  .filter((l) => l.suggestedCover > 0)
+                                  .map((l) => (
+                                    <label
+                                      key={l.itemType}
+                                      className="flex items-center gap-1 text-stone-700"
+                                    >
+                                      <span className="capitalize">{l.itemType}</span>
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        max={l.suggestedCover}
+                                        step={1}
+                                        aria-label={`Claim ${l.itemType} quantity`}
+                                        value={
+                                          reqCustom[l.itemType] ??
+                                          String(l.suggestedCover)
+                                        }
+                                        onChange={(e) =>
+                                          setCustomClaimQty((prev) => ({
+                                            ...prev,
+                                            [item.request.id]: {
+                                              ...(prev[item.request.id] ?? {}),
+                                              [l.itemType]: e.target.value,
+                                            },
+                                          }))
+                                        }
+                                        className={`tabular-nums w-16 rounded-lg border border-stone-300 bg-white px-2 py-1 text-xs ${focusRing}`}
+                                      />
+                                    </label>
+                                  ))}
+                              </div>
+                              <button
+                                type="button"
+                                disabled={
+                                  submitting ||
+                                  !snapshotRecent ||
+                                  !viewerSubject ||
+                                  customTotal === 0
+                                }
+                                onClick={() =>
+                                  void handleClaimCoverage({
+                                    collectionPointId:
+                                      activeCoverage.collectionPoint.id,
+                                    shelterId: item.shelter.id,
+                                    requestId: item.request.id,
+                                    lines: customLines.map(({ itemType, quantity }) => ({
+                                      itemType,
+                                      quantity,
+                                    })),
+                                  })
+                                }
+                                className={`btn-tactile rounded-xl bg-emerald-800 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-900 disabled:opacity-50 ${focusRing}`}
+                              >
+                                Reserve Pickup ({customTotal} units)
+                              </button>
+                            </div>
+                          );
+                        })()}
                     </div>
                   ) : (
                     <p className="mt-3 text-xs text-stone-500">
@@ -1641,24 +1808,109 @@ export function TonightsCoverageDashboard() {
         </section>
 
         {/* Live Claims & Delivery Transitions */}
-        {mode === "live" && (
+        {mode === "live" && (() => {
+          const activeClaims = liveClaims.filter(
+            (c) => c.status === "CLAIMED" || c.status === "PICKED_UP"
+          );
+          const visibleClaims = showArchivedClaims ? liveClaims : activeClaims;
+          const printedClaim = printClaimId
+            ? liveClaims.find((c) => c.id === printClaimId)
+            : null;
+
+          return (
           <section aria-label="Live volunteer claims" className="mt-10">
-            <h2 className="text-lg font-semibold tracking-tight text-stone-900">
-              Volunteer Claims &amp; Delivery Status ({liveClaims.length})
-            </h2>
-            <p className="mt-1 text-xs text-stone-500">
-              Conditional DynamoDB transitions: CLAIMED → PICKED_UP → DELIVERED,
-              or CLAIMED → CANCELLED.
-            </p>
-            {liveClaims.length === 0 ? (
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-semibold tracking-tight text-stone-900">
+                  {viewerRole === "volunteer"
+                    ? `My Active Runs (${activeClaims.length})`
+                    : `Volunteer Claims & Delivery Status (${activeClaims.length} active)`}
+                </h2>
+                <p className="mt-1 text-xs text-stone-500">
+                  Conditional DynamoDB transitions: CLAIMED → PICKED_UP → DELIVERED,
+                  or CLAIMED → CANCELLED.
+                </p>
+              </div>
+              {liveClaims.length > activeClaims.length && (
+                <button
+                  type="button"
+                  onClick={() => setShowArchivedClaims((v) => !v)}
+                  className={`no-print btn-tactile rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-50 ${focusRing}`}
+                >
+                  {showArchivedClaims
+                    ? "Hide Completed / Archived"
+                    : `Show Completed / Archived (${liveClaims.length - activeClaims.length})`}
+                </button>
+              )}
+            </div>
+
+            {printedClaim && (
+              <div className="mt-4 rounded-2xl border-2 border-stone-900 bg-white p-5 text-xs shadow-sm">
+                <div className="flex items-center justify-between gap-2 border-b border-stone-200 pb-3">
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+                      Blanket Run · Printable Volunteer Run Sheet
+                    </p>
+                    <h3 className="text-base font-bold text-stone-900">
+                      Claim {printedClaim.id}
+                    </h3>
+                  </div>
+                  <div className="no-print flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="rounded-lg bg-stone-900 px-3 py-1.5 font-semibold text-white"
+                    >
+                      Print
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPrintClaimId(null)}
+                      className="rounded-lg border border-stone-300 px-3 py-1.5 font-semibold text-stone-700"
+                    >
+                      Close
+                    </button>
+                  </div>
+                </div>
+                <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                  <p>
+                    <strong>Pickup Point:</strong>{" "}
+                    {livePoints.find((p) => p.id === printedClaim.collectionPointId)
+                      ?.name ?? printedClaim.collectionPointId}
+                  </p>
+                  <p>
+                    <strong>Deliver To:</strong>{" "}
+                    {liveShelters.find((s) => s.id === printedClaim.shelterId)
+                      ?.name ?? printedClaim.shelterId}{" "}
+                    (
+                    {liveShelters.find((s) => s.id === printedClaim.shelterId)
+                      ?.areaLabel ?? ""}
+                    )
+                  </p>
+                  <p>
+                    <strong>Volunteer:</strong> {printedClaim.volunteerLabel}
+                  </p>
+                  <p>
+                    <strong>Status:</strong> {printedClaim.status}
+                  </p>
+                </div>
+                <p className="tabular-nums mt-3 rounded-lg bg-stone-50 p-2.5 font-semibold text-stone-900">
+                  Items:{" "}
+                  {printedClaim.lines
+                    .map((l) => `${l.quantity} ${l.itemType}`)
+                    .join(" · ")}
+                </p>
+              </div>
+            )}
+
+            {visibleClaims.length === 0 ? (
               <div className="mt-3 rounded-2xl border border-dashed border-stone-300 bg-white p-5 text-xs text-stone-600">
-                No claims recorded in DynamoDB yet. Use{" "}
-                <strong>Reserve Suggested Pickup</strong> on an active request
-                above.
+                No active claims recorded in DynamoDB yet. Use{" "}
+                <strong>Reserve Pickup</strong> on an active request above.
               </div>
             ) : (
               <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                {liveClaims.map((claim) => {
+                {visibleClaims.map((claim) => {
                   const shelterName =
                     liveShelters.find((s) => s.id === claim.shelterId)?.name ??
                     claim.shelterId;
@@ -1700,6 +1952,14 @@ export function TonightsCoverageDashboard() {
                           .map((l) => `${l.quantity} ${l.itemType}`)
                           .join(" · ")}
                       </p>
+                      {claim.deliveryAcknowledgement && (
+                        <p className="mt-1 text-emerald-900">
+                          Acknowledged by{" "}
+                          <strong>{claim.deliveryAcknowledgement.acknowledgedByLabel}</strong>{" "}
+                          (self-reported at{" "}
+                          {new Date(claim.deliveryAcknowledgement.recordedAt).toLocaleString()})
+                        </p>
+                      )}
                       {claim.receipt && (
                         <p className="mt-1 text-stone-600">Full delivery self-reported by {claim.receipt.recordedBy} at {new Date(claim.receipt.recordedAt).toLocaleString()}.</p>
                       )}
@@ -1769,17 +2029,40 @@ export function TonightsCoverageDashboard() {
                           </>
                         )}
                         {claim.status === "PICKED_UP" && !claim.receivedQuantities && (
-                          <button
-                            type="button"
-                            disabled={submitting}
-                            onClick={() =>
-                              void handleTransitionClaim(claim.id, "DELIVERED")
-                            }
-                            className={`btn-tactile rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 ${focusRing}`}
-                          >
-                            Record full delivery (self-reported)
-                          </button>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="text"
+                              maxLength={80}
+                              aria-label="Recipient acknowledgement name or role"
+                              placeholder="Shelter recipient (optional)"
+                              value={ackLabelByClaim[claim.id] ?? ""}
+                              onChange={(e) =>
+                                setAckLabelByClaim((prev) => ({
+                                  ...prev,
+                                  [claim.id]: e.target.value,
+                                }))
+                              }
+                              className={`rounded-xl border border-stone-300 px-2.5 py-1.5 text-xs ${focusRing}`}
+                            />
+                            <button
+                              type="button"
+                              disabled={submitting}
+                              onClick={() =>
+                                void handleTransitionClaim(claim.id, "DELIVERED")
+                              }
+                              className={`btn-tactile rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 ${focusRing}`}
+                            >
+                              Record full delivery (self-reported)
+                            </button>
+                          </div>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => setPrintClaimId(claim.id)}
+                          className={`no-print btn-tactile rounded-xl border border-stone-300 bg-stone-50 px-2.5 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100 ${focusRing}`}
+                        >
+                          Run Sheet
+                        </button>
                       </div>
                     </div>
                   );
@@ -1787,7 +2070,8 @@ export function TonightsCoverageDashboard() {
               </div>
             )}
           </section>
-        )}
+          );
+        })()}
 
         {/* Coordinator Audit Log */}
         {mode === "live" && viewerRole === "coordinator" && auditEvents.length > 0 && (

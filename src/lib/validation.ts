@@ -42,6 +42,14 @@ export const inventoryUpdateSchema = z.object({
   collectionPointId: z.string().trim().min(1).max(80),
   itemType: itemTypeSchema,
   quantityDelta: positiveIntSchema,
+  conditionNote: z.string().trim().max(120).optional(),
+});
+
+export const inventoryWriteOffSchema = z.object({
+  collectionPointId: z.string().trim().min(1).max(80),
+  itemType: itemTypeSchema,
+  quantity: positiveIntSchema,
+  reason: z.string().trim().min(3).max(160),
 });
 
 export const createRequestSchema = z.object({

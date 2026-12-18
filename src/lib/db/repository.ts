@@ -90,6 +90,7 @@ export async function listLiveDashboardData(
         available: item.available as number,
         reserved: item.reserved as number,
         delivered: item.delivered as number,
+        conditionNote: item.conditionNote as string | undefined,
         updatedAt: item.updatedAt as string,
       });
     } else if (entityType === "SHELTER") {
@@ -228,6 +229,8 @@ export async function createCollectionPoint(
       Item: {
         PK: `COLLECTION_POINT#${record.id}`,
         SK: "METADATA",
+        GSI1PK: `ORG#${record.orgId}`,
+        GSI1SK: `COLLECTION_POINT#${record.id}`,
         entityType: "COLLECTION_POINT",
         ...record,
       },
@@ -259,6 +262,8 @@ export async function createShelter(
       Item: {
         PK: `SHELTER#${record.id}`,
         SK: "METADATA",
+        GSI1PK: `ORG#${record.orgId}`,
+        GSI1SK: `SHELTER#${record.id}`,
         entityType: "SHELTER",
         ...record,
       },
@@ -274,6 +279,7 @@ export async function addInventoryStock(
     collectionPointId: string;
     itemType: ItemType;
     quantityDelta: number;
+    conditionNote?: string;
     orgId?: string;
   },
   tableName = getTableName()
@@ -314,7 +320,8 @@ export async function addInventoryStock(
         "available = if_not_exists(available, :zero) + :delta, " +
         "reserved = if_not_exists(reserved, :zero), " +
         "delivered = if_not_exists(delivered, :zero), " +
-        "updatedAt = :now",
+        "updatedAt = :now" +
+        (input.conditionNote ? ", conditionNote = :note" : ""),
       ExpressionAttributeValues: {
         ":et": "INVENTORY",
         ":cpId": input.collectionPointId,
@@ -322,6 +329,7 @@ export async function addInventoryStock(
         ":zero": 0,
         ":delta": input.quantityDelta,
         ":now": now,
+        ...(input.conditionNote ? { ":note": input.conditionNote } : {}),
       },
       ReturnValues: "ALL_NEW",
     })
@@ -336,8 +344,88 @@ export async function addInventoryStock(
     available: attrs.available as number,
     reserved: attrs.reserved as number,
     delivered: attrs.delivered as number,
+    conditionNote: attrs.conditionNote as string | undefined,
     updatedAt: attrs.updatedAt as string,
   };
+}
+
+export async function writeOffInventoryStock(
+  input: {
+    collectionPointId: string;
+    itemType: ItemType;
+    quantity: number;
+    reason: string;
+    orgId?: string;
+    actor?: string;
+  },
+  tableName = getTableName()
+): Promise<InventoryRecord> {
+  const doc = getDynamoDocClient();
+  const now = new Date().toISOString();
+
+  const cpRes = await doc.send(
+    new GetCommand({
+      TableName: tableName,
+      Key: { PK: `COLLECTION_POINT#${input.collectionPointId}`, SK: "METADATA" },
+      ConsistentRead: true,
+    })
+  );
+  if (!cpRes.Item) {
+    throw new Error("NOT_FOUND: Collection point does not exist.");
+  }
+  if (
+    input.orgId &&
+    ((cpRes.Item.orgId as string | undefined) ?? "org-north") !== input.orgId
+  ) {
+    throw new Error("FORBIDDEN: Cross-organization access denied.");
+  }
+
+  try {
+    const res = await doc.send(
+      new UpdateCommand({
+        TableName: tableName,
+        Key: {
+          PK: `COLLECTION_POINT#${input.collectionPointId}`,
+          SK: `INVENTORY#${input.itemType}`,
+        },
+        UpdateExpression:
+          "SET available = available - :qty, writtenOff = if_not_exists(writtenOff, :zero) + :qty, lastWriteOffReason = :reason, lastWriteOffBy = :actor, updatedAt = :now",
+        ConditionExpression: "attribute_exists(PK) AND available >= :qty",
+        ExpressionAttributeValues: {
+          ":qty": input.quantity,
+          ":zero": 0,
+          ":reason": input.reason,
+          ":actor": input.actor ?? "Coordinator (Local Demo)",
+          ":now": now,
+        },
+        ReturnValues: "ALL_NEW",
+      })
+    );
+    const attrs = res.Attributes!;
+    return {
+      collectionPointId: attrs.collectionPointId as string,
+      itemType: attrs.itemType as ItemType,
+      totalReceived: attrs.totalReceived as number,
+      writtenOff: (attrs.writtenOff as number | undefined) ?? 0,
+      available: attrs.available as number,
+      reserved: attrs.reserved as number,
+      delivered: attrs.delivered as number,
+      conditionNote: attrs.conditionNote as string | undefined,
+      updatedAt: attrs.updatedAt as string,
+    };
+  } catch (err: unknown) {
+    if (
+      err &&
+      typeof err === "object" &&
+      "name" in err &&
+      err.name === "ConditionalCheckFailedException"
+    ) {
+      throw new Error(
+        "CONFLICT: Insufficient unreserved available stock to write off that quantity."
+      );
+    }
+    throw err;
+  }
 }
 
 export async function createShelterRequest(
