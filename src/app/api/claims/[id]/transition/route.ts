@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { handleApiError } from "@/lib/api-helpers";
 import { requireAuth } from "@/lib/auth/session";
+import { emitOperationalMetric } from "@/lib/aws/telemetry";
 import { transitionClaimStatus } from "@/lib/db/repository";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { claimTransitionSchema } from "@/lib/validation";
@@ -42,6 +43,16 @@ export async function POST(
       acknowledgedByLabel: parsed.acknowledgedByLabel,
       acknowledgementNote: parsed.acknowledgementNote,
     });
+
+    if (parsed.targetStatus === "DELIVERED") {
+      const deliveredUnits = claim.lines.reduce((s, l) => s + l.quantity, 0);
+      await emitOperationalMetric({
+        metricName: "UnitsDelivered",
+        value: deliveredUnits,
+        orgId: user.orgId,
+      });
+    }
+
     return NextResponse.json({ claim }, { status: 200 });
   } catch (err) {
     return handleApiError(err);

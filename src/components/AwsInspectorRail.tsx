@@ -26,6 +26,15 @@ export interface AwsHealthSnapshot {
     configured: boolean;
     userPoolId: string | null;
   };
+  s3Archive?: {
+    configured: boolean;
+    bucket: string | null;
+    privateAccessBlocked: boolean;
+  };
+  cloudwatch?: {
+    namespace: string;
+    metricsLast3h: Record<string, number> | null;
+  };
   invariants: {
     checked: boolean;
     inventoryRecords: number;
@@ -48,6 +57,8 @@ export function AwsInspectorRail({
   onTriggerSampleException,
   onResetSample,
   onSwitchToLive,
+  onSeedLiveDemo,
+  onArchiveToS3,
 }: {
   mode: "live" | "sample";
   authUser: { email: string; role: string; orgId: string } | null;
@@ -61,6 +72,8 @@ export function AwsInspectorRail({
   onTriggerSampleException: () => void;
   onResetSample: () => void;
   onSwitchToLive: () => void;
+  onSeedLiveDemo: () => void;
+  onArchiveToS3: () => void;
 }) {
   return (
     <aside aria-label="AWS Architecture and Live Trace" className="no-print space-y-4">
@@ -103,6 +116,18 @@ export function AwsInspectorRail({
             </dd>
           </div>
           <div className="flex items-center justify-between gap-2">
+            <dt className="text-stone-400">Private S3</dt>
+            <dd className="font-mono text-emerald-300">
+              {health?.s3Archive?.configured ? "BlockPublicAccess: ON" : "Local"}
+            </dd>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <dt className="text-stone-400">Telemetry</dt>
+            <dd className="font-mono text-stone-200">
+              {health?.cloudwatch?.namespace ?? "CloudWatch"}
+            </dd>
+          </div>
+          <div className="flex items-center justify-between gap-2">
             <dt className="text-stone-400">Invariants</dt>
             <dd className="flex items-center gap-1 text-emerald-300">
               <ShieldIcon className="h-3 w-3" />
@@ -133,6 +158,26 @@ export function AwsInspectorRail({
             >
               Sign In for Live AWS DynamoDB
             </button>
+          )}
+          {mode === "live" && authUser?.role === "coordinator" && (
+            <>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={onSeedLiveDemo}
+                className="btn-tactile w-full rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+              >
+                Seed Live AWS Demo Scenario
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={onArchiveToS3}
+                className="btn-tactile w-full rounded-xl border border-stone-700 bg-stone-800 px-3 py-1.5 text-[11px] font-semibold text-emerald-300 hover:bg-stone-700 disabled:opacity-50"
+              >
+                Archive Shift Handoff to S3 (Presigned)
+              </button>
+            </>
           )}
         </div>
       </div>

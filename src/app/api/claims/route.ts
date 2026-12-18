@@ -1,15 +1,18 @@
 import { NextResponse } from "next/server";
 import { handleApiError } from "@/lib/api-helpers";
 import { requireAuth } from "@/lib/auth/session";
+import { emitOperationalMetric } from "@/lib/aws/telemetry";
 import { createAtomicClaim } from "@/lib/db/repository";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { createClaimSchema } from "@/lib/validation";
 
 export async function POST(request: Request) {
+  let orgIdForMetric: string | undefined;
   try {
     const user = await requireAuth(request, {
       allowedRoles: ["coordinator", "volunteer"],
     });
+    orgIdForMetric = user.orgId;
     const rl = checkRateLimit({
       key: `mut:${user.userId}`,
       limit: 60,
@@ -31,10 +34,30 @@ export async function POST(request: Request) {
       orgId: user.orgId,
       volunteerLabel: user.email,
     });
+
+    if (!result.idempotentReplay) {
+      await emitOperationalMetric({
+        metricName: "ClaimReserved",
+        value: 1,
+        orgId: user.orgId,
+      });
+    }
+
     return NextResponse.json(result, {
       status: result.idempotentReplay ? 200 : 201,
     });
   } catch (err) {
+    if (
+      orgIdForMetric &&
+      err instanceof Error &&
+      err.message.startsWith("CONFLICT:")
+    ) {
+      await emitOperationalMetric({
+        metricName: "ClaimConflictBlocked",
+        value: 1,
+        orgId: orgIdForMetric,
+      });
+    }
     return handleApiError(err);
   }
 }

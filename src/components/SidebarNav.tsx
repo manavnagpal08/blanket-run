@@ -160,9 +160,9 @@ export function SidebarNav({
                   key={item.id}
                   type="button"
                   onClick={() => onSelectTab(item.id)}
-                  className={`btn-tactile flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs font-semibold transition ${
+                  className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs font-semibold ${
                     isActive
-                      ? "bg-stone-900 text-white"
+                      ? "bg-stone-900 text-white shadow-xs"
                       : item.alert
                         ? "bg-amber-50 text-amber-950 hover:bg-amber-100"
                         : "text-stone-700 hover:bg-stone-100"

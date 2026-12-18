@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { handleApiError } from "@/lib/api-helpers";
 import { requireAuth } from "@/lib/auth/session";
+import { emitOperationalMetric } from "@/lib/aws/telemetry";
 import { proposeRequestItemChange } from "@/lib/db/repository";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { proposeRequestChangeSchema } from "@/lib/validation";
@@ -33,6 +34,15 @@ export async function POST(
       actor: user.email,
       orgId: user.orgId,
     });
+
+    if (result.reviewRequired) {
+      await emitOperationalMetric({
+        metricName: "NeedChangeException",
+        value: 1,
+        orgId: user.orgId,
+      });
+    }
+
     return NextResponse.json(result, { status: 200 });
   } catch (err) {
     return handleApiError(err);

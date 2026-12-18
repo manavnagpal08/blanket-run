@@ -1,6 +1,7 @@
 import { DescribeTableCommand } from "@aws-sdk/client-dynamodb";
 import { NextResponse } from "next/server";
 import { getOptionalSession } from "@/lib/auth/session";
+import { fetchOperationalMetrics } from "@/lib/aws/telemetry";
 import { getAwsRegion, getDynamoDocClient, getTableName } from "@/lib/db/client";
 import { listLiveDashboardData } from "@/lib/db/repository";
 import {
@@ -89,6 +90,10 @@ export async function GET(request: Request) {
     };
   }
 
+  const cloudwatchMetrics = session
+    ? await fetchOperationalMetrics(session.orgId)
+    : null;
+
   return NextResponse.json({
     ok: dynamoStatus === "ACTIVE" && invariantCheck.violations.length === 0,
     region,
@@ -102,6 +107,15 @@ export async function GET(request: Request) {
     cognito: {
       configured: Boolean(cognitoPoolId && process.env.COGNITO_CLIENT_ID),
       userPoolId: cognitoPoolId,
+    },
+    s3Archive: {
+      configured: Boolean(process.env.S3_ARCHIVE_BUCKET),
+      bucket: process.env.S3_ARCHIVE_BUCKET || null,
+      privateAccessBlocked: true,
+    },
+    cloudwatch: {
+      namespace: "BlanketRun/Operations",
+      metricsLast3h: cloudwatchMetrics,
     },
     security: {
       httpOnlyCookies: true,

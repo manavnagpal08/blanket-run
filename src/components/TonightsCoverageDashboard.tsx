@@ -166,6 +166,12 @@ export function TonightsCoverageDashboard() {
   const [showArchivedClaims, setShowArchivedClaims] = useState(false);
   const [ackLabelByClaim, setAckLabelByClaim] = useState<Record<string, string>>({});
   const [printClaimId, setPrintClaimId] = useState<string | null>(null);
+  const [s3ArchiveResult, setS3ArchiveResult] = useState<{
+    bucket: string;
+    key: string;
+    presignedUrl: string;
+    expiresInSeconds: number;
+  } | null>(null);
 
   // Coordinator form states (Live mode)
   const [cpName, setCpName] = useState("");
@@ -771,6 +777,27 @@ export function TonightsCoverageDashboard() {
       summary: "Reset in-memory fictional scenario",
       durationMs: 4,
     });
+  }
+
+  async function handleSeedLiveDemo() {
+    const res = await postJson("/api/seed-demo", {});
+    if (res?.seeded) {
+      setActionMessage(
+        "Seeded fictional winter-storm scenario (2 collection points, 2 urgent shelters including 28h stale request) into DynamoDB."
+      );
+      await fetchHealth();
+    }
+  }
+
+  async function handleArchiveToS3() {
+    const res = await postJson("/api/handoff/archive", {});
+    if (res?.presignedUrl) {
+      setS3ArchiveResult(res);
+      setActionMessage(
+        `Archived shift handoff snapshot to private S3 (${res.bucket}). 60s presigned download link ready below.`
+      );
+      await fetchHealth();
+    }
   }
 
   async function handleClaimCoverage(params: {
@@ -1417,6 +1444,26 @@ export function TonightsCoverageDashboard() {
             >
               Dismiss
             </button>
+          </div>
+        )}
+
+        {s3ArchiveResult && mode === "live" && (
+          <div
+            role="status"
+            className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-300 bg-white px-4 py-3 text-xs shadow-xs"
+          >
+            <div>
+              <strong className="text-stone-900">Private S3 Archive Ready:</strong>{" "}
+              <code className="font-mono text-stone-600">{s3ArchiveResult.key}</code>
+            </div>
+            <a
+              href={s3ArchiveResult.presignedUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="rounded-lg bg-emerald-800 px-3 py-1.5 font-semibold text-white hover:bg-emerald-900"
+            >
+              Download JSON ({s3ArchiveResult.expiresInSeconds}s Presigned URL)
+            </a>
           </div>
         )}
 
@@ -2791,6 +2838,30 @@ export function TonightsCoverageDashboard() {
               shelters={activeShelters}
               requests={activeRequests}
             />
+            {mode === "live" && health?.cloudwatch?.metricsLast3h && (
+              <div className="rounded-2xl border border-stone-200 bg-white p-5 text-xs shadow-xs">
+                <h3 className="text-sm font-bold text-stone-900">
+                  Amazon CloudWatch Operations Telemetry (Last 3h · {health.cloudwatch.namespace})
+                </h3>
+                <div className="tabular-nums mt-3 grid grid-cols-2 gap-3 sm:grid-cols-5">
+                  {Object.entries(health.cloudwatch.metricsLast3h).map(
+                    ([metric, val]) => (
+                      <div
+                        key={metric}
+                        className="rounded-xl border border-stone-100 bg-stone-50 p-3"
+                      >
+                        <p className="text-[10px] font-semibold text-stone-500">
+                          {metric}
+                        </p>
+                        <p className="mt-1 text-lg font-bold text-stone-900">
+                          {val}
+                        </p>
+                      </div>
+                    )
+                  )}
+                </div>
+              </div>
+            )}
             {mode === "live" && viewerRole === "coordinator" && auditEvents.length > 0 && (
               <div>
                 <h2 className="text-lg font-semibold tracking-tight text-stone-900">
@@ -2911,6 +2982,8 @@ export function TonightsCoverageDashboard() {
               onTriggerSampleException={handleTriggerSampleException}
               onResetSample={handleResetSample}
               onSwitchToLive={() => setMode("live")}
+              onSeedLiveDemo={() => void handleSeedLiveDemo()}
+              onArchiveToS3={() => void handleArchiveToS3()}
             />
           </div>
         </div>
