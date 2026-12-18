@@ -1,7 +1,7 @@
 # Blanket Run — Sub-3-Minute Demo Script
 
 **Total target length:** ~2 minutes 45 seconds.  
-**Pre-demo note to state clearly:** All organization names shown are **fictional demo data**, and authentication/authorization (Phase 4) is **not implemented**—the app runs locally against real AWS DynamoDB (`us-east-1`, table `blanket-run`).
+**Pre-demo note to state clearly:** All organization names shown are fictional demo data. The app runs locally against real AWS DynamoDB (`us-east-1`, table `blanket-run`) behind a single-operator local password gate; multi-user authentication and authorization are not implemented. Do not show the password or credentials in the recording.
 
 ---
 

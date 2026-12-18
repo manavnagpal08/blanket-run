@@ -101,7 +101,7 @@ export const SAMPLE_REQUESTS: ShelterRequest[] = [
     shelterId: "sh-sample-cedar",
     priority: "urgent",
     neededBy: "2026-12-18T21:00:00-05:00",
-    timezone: "America/New_York",
+    timezone: "Asia/Kolkata",
     // Confirmed 28 hours before SAMPLE_NOW_ISO -> triggers 24h stale warning
     lastConfirmedAt: "2026-12-17T14:00:00-05:00",
     lastConfirmedBy: "Coordinator Demo",
@@ -120,7 +120,7 @@ export const SAMPLE_REQUESTS: ShelterRequest[] = [
     priority: "urgent",
     // Past due relative to SAMPLE_NOW_ISO (17:00 vs 18:00)
     neededBy: "2026-12-18T17:00:00-05:00",
-    timezone: "America/New_York",
+    timezone: "Asia/Kolkata",
     lastConfirmedAt: "2026-12-18T16:30:00-05:00",
     lastConfirmedBy: "Coordinator Demo",
     notes: "4 blankets already reserved by a volunteer; 2 delivered earlier.",
@@ -137,7 +137,7 @@ export const SAMPLE_REQUESTS: ShelterRequest[] = [
     shelterId: "sh-sample-elm",
     priority: "normal",
     neededBy: "2026-12-19T10:00:00-05:00",
-    timezone: "America/New_York",
+    timezone: "Asia/Kolkata",
     lastConfirmedAt: "2026-12-18T13:00:00-05:00",
     lastConfirmedBy: "Coordinator Demo",
     notes: "Morning restock for weekend intake.",

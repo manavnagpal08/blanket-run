@@ -16,9 +16,9 @@ All live entities live in a single on-demand (`PAY_PER_REQUEST`) DynamoDB table 
 - Conditional `Update` / `TransactWriteItems` on `reserved`, `fulfilled`, and `updatedAt` protect need-change updates against concurrent claims or deliveries.
 
 ## Current Limitations
-- **Authentication & Authorization (Phase 4) are not yet implemented.** There is no Cognito user pool or server-side role/session enforcement; the app is restricted to local demonstration with fictional organization labels.
+- **Multi-user authentication and authorization are not implemented.** A password gate protects the single-operator local demo, but there is no Cognito user pool or role/object-level enforcement. The app must remain local and use fictional data.
 - No live volunteer notifications, route optimization, or maps are included.
 
 ## AI Coding Tools & Credits
-- Built with **Antigravity** (Google DeepMind coding agent powered by Gemini) for TypeScript/Next.js scaffolding, DynamoDB repository implementation, test authoring, and UI polish.
+- Built with **Antigravity** for application scaffolding, DynamoDB implementation, tests and UI; **OpenAI Codex** assisted with planning, review and local demo security.
 - Built on Next.js, React, Tailwind CSS, Zod, Vitest, and AWS SDK for JavaScript v3.

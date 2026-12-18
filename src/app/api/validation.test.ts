@@ -5,9 +5,17 @@ import { POST as postInventory } from "@/app/api/inventory/route";
 import { POST as postChangeNeed } from "@/app/api/requests/[id]/change-need/route";
 import { POST as postRequest } from "@/app/api/requests/route";
 import { resolveExistingIdempotentClaim } from "@/lib/db/repository";
-import { proposeRequestChangeSchema } from "@/lib/validation";
+import { createRequestSchema, proposeRequestChangeSchema } from "@/lib/validation";
 
 describe("Phase 2, 3 & Changed-Need API validation + idempotency retry", () => {
+  it("rejects unsupported time zones before saving a request", () => {
+    const request = {
+      shelterId: "shelter-1", priority: "normal", neededBy: "2026-12-20T12:00:00Z",
+      timezone: "Asia/Kolkata", items: [{ itemType: "blankets", requested: 2 }],
+    };
+    expect(createRequestSchema.safeParse(request).success).toBe(true);
+    expect(createRequestSchema.safeParse({ ...request, timezone: "Not/AZone" }).success).toBe(false);
+  });
   it("permits 0 and rejects negative, fractional, and invalid itemType on change-need", async () => {
     expect(
       proposeRequestChangeSchema.safeParse({

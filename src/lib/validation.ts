@@ -48,7 +48,14 @@ export const createRequestSchema = z.object({
   shelterId: z.string().trim().min(1).max(80),
   priority: prioritySchema,
   neededBy: isoTimestampSchema,
-  timezone: z.string().trim().min(2).max(64),
+  timezone: z.string().trim().min(2).max(64).refine((value) => {
+    try {
+      new Intl.DateTimeFormat("en", { timeZone: value });
+      return true;
+    } catch {
+      return false;
+    }
+  }, "Select a valid time zone"),
   notes: z.string().trim().max(300).optional(),
   items: z
     .array(
