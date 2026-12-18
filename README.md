@@ -73,7 +73,7 @@ npm run build
 
 ## Limitations & Unimplemented Features
 
-- **Multi-user authorization:** Cognito coordinator and volunteer sessions and owner-bound claims are implemented for a single organization. Logout revokes the stored session; expired session records require cleanup. Organization isolation and distributed rate limiting are not implemented. Keep this app local; legacy unowned claims are unavailable to volunteers.
+- **Multi-user authorization:** Cognito coordinator and volunteer sessions and owner-bound claims are implemented for a single organization. Logout revokes the stored session. New sessions and login-rate records use DynamoDB TTL where configured; older session records need manual cleanup. The shared per-account login limit is not a complete anti-abuse system, and organization isolation is not implemented. Keep this app local; legacy unowned claims are unavailable to volunteers.
 - **Notifications, Maps, Route Optimization, AI:** Out of scope for MVP. No automated notifications are sent to volunteers.
 
 ## Planning & Submission Documents

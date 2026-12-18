@@ -3,20 +3,19 @@ import { CognitoIdentityProviderClient, InitiateAuthCommand } from "@aws-sdk/cli
 import { CognitoJwtVerifier } from "aws-jwt-verify";
 import { createHmac, randomUUID } from "node:crypto";
 import { createSession } from "@/lib/security/session-store";
-
-// Single-process local demo protection; not a distributed rate limiter.
-let failedAttempts = 0;
-let blockedUntil = 0;
+import { consumeLoginAttempt } from "@/lib/security/login-limiter";
 
 export async function POST(request: Request) {
   const origin = request.headers.get("origin");
   if (!origin || origin !== `http://${request.headers.get("host")}`) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
-  if (Date.now() < blockedUntil) return NextResponse.json({ error: "Try again later" }, { status: 429 });
   const pool = process.env.COGNITO_USER_POOL_ID, clientId = process.env.COGNITO_CLIENT_ID, secret = process.env.LOCAL_DEMO_PASSWORD;
   if (!pool || !clientId || !secret || secret.length < 24) return NextResponse.json({ error: "Login not configured" }, { status: 503 });
   try {
     const body = await request.json();
-    if (typeof body.username !== "string" || typeof body.password !== "string" || body.username.length > 128 || body.password.length > 256) throw new Error("Invalid credentials");
+    if (typeof body.username !== "string" || typeof body.password !== "string" || body.username.length === 0 || body.username.length > 128 || body.password.length > 256) throw new Error("Invalid credentials");
+    try {
+      if (!(await consumeLoginAttempt(body.username))) return NextResponse.json({ error: "Try again later" }, { status: 429 });
+    } catch { return NextResponse.json({ error: "Login temporarily unavailable" }, { status: 503 }); }
     const client = new CognitoIdentityProviderClient({ region: process.env.AWS_REGION });
     const result = await client.send(new InitiateAuthCommand({ AuthFlow: "USER_PASSWORD_AUTH", ClientId: clientId, AuthParameters: { USERNAME: body.username, PASSWORD: body.password } }));
     const idToken = result.AuthenticationResult?.IdToken;
@@ -35,7 +34,6 @@ export async function POST(request: Request) {
     const response = NextResponse.json({ ok: true });
     response.cookies.set("blanket_session", `${payload}.${sig}`, { httpOnly: true, sameSite: "strict", secure: process.env.NODE_ENV === "production", path: "/", maxAge: 1800 });
     response.headers.set("Cache-Control", "no-store");
-    failedAttempts = 0;
     return response;
-  } catch { failedAttempts++; if (failedAttempts >= 5) { blockedUntil = Date.now() + 60000; failedAttempts = 0; } return NextResponse.json({ error: "Unable to sign in" }, { status: 401 }); }
+  } catch { return NextResponse.json({ error: "Unable to sign in" }, { status: 401 }); }
 }

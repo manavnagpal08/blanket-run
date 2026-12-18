@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { DeleteCommand, GetCommand } from "@aws-sdk/lib-dynamodb";
 import { expect, it } from "vitest";
 import { getDynamoDocClient, getTableName } from "./client";
-import { addInventoryStock, createAtomicClaim, createCollectionPoint, createShelter, createShelterRequest, transitionClaimStatus } from "./repository";
+import { addInventoryStock, createAtomicClaim, createCollectionPoint, createShelter, createShelterRequest, proposeRequestItemChange, transitionClaimStatus } from "./repository";
 import { recordPartialReceipt } from "./partial-receipts";
 import { reconcileClaim } from "./reconcile";
 
@@ -48,6 +48,8 @@ it("reconciles returned and lost items after a partial delivery", async () => {
     const req = await createShelterRequest({shelterId:sh.id,priority:"normal",neededBy:"2026-12-20T12:00:00Z",timezone:"Asia/Kolkata",items:[{itemType:"blankets",requested:20}]},table); track(`REQUEST#${req.id}`,"METADATA"); track(`REQUEST#${req.id}`,"ITEM#blankets");
     const created = await createAtomicClaim({collectionPointId:cp.id,shelterId:sh.id,requestId:req.id,volunteerLabel:"Test",idempotencyKey:idem,lines:[{itemType:"blankets",quantity:20}]},table); track(`CLAIM#${created.claim.id}`,"METADATA"); track(`IDEMPOTENCY#${idem}`,"METADATA");
     await transitionClaimStatus({claimId:created.claim.id,targetStatus:"PICKED_UP",actor:"Test"},table);
+    const change = await proposeRequestItemChange({requestId:req.id,itemType:"blankets",proposedRequested:17,actor:"Test"},table);
+    expect(change.reviewRequired).toBe(true);
     track(`RECEIPT_OPERATION#${receiptId}`,"METADATA");
     await recordPartialReceipt({claimId:created.claim.id,operationId:receiptId,actor:"Test",lines:[{itemType:"blankets",quantity:15}]},table);
     track(`RECONCILE#${op}`,"METADATA");
@@ -59,6 +61,10 @@ it("reconciles returned and lost items after a partial delivery", async () => {
     expect(inventory).toMatchObject({available:3,reserved:0,delivered:15,writtenOff:2,totalReceived:20});
     const demand = (await doc.send(new GetCommand({TableName:table,Key:{PK:`REQUEST#${req.id}`,SK:"ITEM#blankets"},ConsistentRead:true}))).Item;
     expect(demand).toMatchObject({reserved:0,fulfilled:15,outstanding:5});
+    const resolved = await proposeRequestItemChange({requestId:req.id,itemType:"blankets",proposedRequested:17,actor:"Test"},table);
+    expect(resolved.applied).toBe(true);
+    const updatedDemand = (await doc.send(new GetCommand({TableName:table,Key:{PK:`REQUEST#${req.id}`,SK:"ITEM#blankets"},ConsistentRead:true}))).Item;
+    expect(updatedDemand).toMatchObject({requested:17,reserved:0,fulfilled:15,outstanding:2});
     await expect(recordPartialReceipt({claimId:created.claim.id,operationId:randomUUID(),actor:"Test",lines:[{itemType:"blankets",quantity:1}]},table)).rejects.toThrow("picked up");
   } finally { for (const key of keys) await doc.send(new DeleteCommand({TableName:table,Key:key})); }
 }, 120000);
