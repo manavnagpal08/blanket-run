@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { rankTonightsCoverage } from "@/lib/coverage";
+import { coverageCsv } from "@/lib/coverage-export";
 import { claimAttemptSlot, getClaimAttemptId } from "@/lib/claim-attempt";
 import { toLocalDateTimeInput } from "@/lib/datetime";
 import {
@@ -54,6 +55,8 @@ export function TonightsCoverageDashboard() {
   const [viewerRole, setViewerRole] = useState<"coordinator" | "volunteer" | null>(null);
   const [viewerSubject, setViewerSubject] = useState<string | null>(null);
   const [showManagePanel, setShowManagePanel] = useState(false);
+  const [requestFilter, setRequestFilter] = useState<"all" | "urgent" | "review">("all");
+  const [clockNow, setClockNow] = useState(() => Date.now());
   const [selectedPointByReq, setSelectedPointByReq] = useState<
     Record<string, string>
   >({});
@@ -145,9 +148,15 @@ export function TonightsCoverageDashboard() {
     mode === "sample" ? SAMPLE_INVENTORY : liveInventory;
   const activeShelters = mode === "sample" ? SAMPLE_SHELTERS : liveShelters;
   const activeRequests = mode === "sample" ? sampleRequests : liveRequests;
+  useEffect(() => {
+    if (mode !== "live") return;
+    setClockNow(Date.now());
+    const timer = window.setInterval(() => setClockNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, [mode]);
   const referenceNow = useMemo(
-    () => (mode === "sample" ? new Date(SAMPLE_NOW_ISO) : new Date()),
-    [mode]
+    () => (mode === "sample" ? new Date(SAMPLE_NOW_ISO) : new Date(clockNow)),
+    [mode, clockNow]
   );
 
   const rankedItems = useMemo(
@@ -166,6 +175,11 @@ export function TonightsCoverageDashboard() {
       activeInventory,
       referenceNow,
     ]
+  );
+  const visibleRankedItems = rankedItems.filter((item) =>
+    requestFilter === "all" ||
+    (requestFilter === "urgent" && item.request.priority === "urgent") ||
+    (requestFilter === "review" && (item.isStale || item.isPastDue))
   );
 
   const stockSummary = useMemo(() => {
@@ -518,6 +532,20 @@ export function TonightsCoverageDashboard() {
                 >
                   {showManagePanel ? "Hide Supply Forms" : "Add Stock / Needs"}
                 </button>}
+                {viewerRole === "coordinator" && <button
+                  type="button"
+                  disabled={!liveDataFresh || liveLoading}
+                  onClick={() => {
+                    const csv = coverageCsv(liveRequests, liveShelters);
+                    const url = URL.createObjectURL(new Blob(["\ufeff", csv], { type: "text/csv;charset=utf-8" }));
+                    const link = document.createElement("a");
+                    link.href = url;
+                    link.download = "blanket-run-needs-snapshot.csv";
+                    link.click();
+                    setTimeout(() => URL.revokeObjectURL(url), 1000);
+                  }}
+                  className={`btn-tactile rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-50 disabled:opacity-50 ${focusRing}`}
+                >Export needs snapshot</button>}
                 <button
                   type="button"
                   onClick={() => void fetchLiveDashboard()}
@@ -1075,6 +1103,14 @@ export function TonightsCoverageDashboard() {
             <p className="text-xs text-stone-500">
               Order: Urgent → Earliest needed-by → Oldest created
             </p>
+            <label className="text-xs font-medium text-stone-700">
+              Show{" "}
+              <select aria-label="Filter shelter requests" value={requestFilter} onChange={(event) => setRequestFilter(event.target.value as "all" | "urgent" | "review")} className="rounded-lg border border-stone-300 bg-white px-2 py-1.5">
+                <option value="all">All requests</option>
+                <option value="urgent">Urgent</option>
+                <option value="review">Stale or past due</option>
+              </select>
+            </label>
           </div>
 
           {mode === "live" && liveLoading && (
@@ -1096,7 +1132,10 @@ export function TonightsCoverageDashboard() {
             </div>
           )}
 
-          {rankedItems.map((item) => {
+          {rankedItems.length > 0 && visibleRankedItems.length === 0 && (
+            <p className="rounded-2xl border border-dashed border-stone-300 bg-white p-5 text-sm text-stone-600">No requests match this filter.</p>
+          )}
+          {visibleRankedItems.map((item) => {
             const selectedPointId =
               selectedPointByReq[item.request.id] ??
               item.recommendedPoint?.collectionPoint.id ??

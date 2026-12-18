@@ -31,4 +31,5 @@
 ## 2:15 – 2:45 | Real AWS Verification & Honest Limitations
 - **Show:** Briefly show the `blanket-run` DynamoDB table in `us-east-1` and the transaction code or the real concurrency test. Explain which evidence is being shown.
 - **Optional if time permits:** On a separate prepared pickup, record a partial self-reported receipt and show how the coordinator accounts for the remainder as returned or written off. Do not imply that the receipt independently verifies delivery.
+- **Optional:** Show the coordinator's CSV needs snapshot or the urgent/stale request filter if the recorded demo remains under three minutes.
 - **Close:** State clearly that this is a local single-organization demo; organization isolation and production-grade security are not implemented.

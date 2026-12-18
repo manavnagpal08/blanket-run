@@ -21,6 +21,7 @@ import type {
   ShelterRequest,
 } from "@/lib/types";
 import { getDynamoDocClient, getTableName } from "./client";
+import { loadClaimsForRequest, loadRequestItems } from "./request-data";
 
 export interface AuditEvent {
   at: string;
@@ -457,16 +458,7 @@ export async function reconfirmShelterRequest(
   }
 
   // Fetch item lines
-  const linesRes = await doc.send(
-    new ScanCommand({
-      TableName: tableName,
-      FilterExpression: "PK = :pk AND entityType = :et",
-      ExpressionAttributeValues: {
-        ":pk": `REQUEST#${input.requestId}`,
-        ":et": "REQUEST_ITEM",
-      },
-    })
-  );
+  const linesRes = { Items: await loadRequestItems(tableName, input.requestId) };
 
   const items: RequestItemLine[] = (linesRes.Items ?? []).map((item) => ({
     itemType: item.itemType as ItemType,
@@ -1014,17 +1006,7 @@ export async function proposeRequestItemChange(
         ConsistentRead: true,
       })
     ),
-    doc.send(
-      new ScanCommand({
-        TableName: tableName,
-        ConsistentRead: true,
-        FilterExpression: "entityType = :et AND requestId = :reqId",
-        ExpressionAttributeValues: {
-          ":et": "CLAIM",
-          ":reqId": input.requestId,
-        },
-      })
-    ),
+    loadClaimsForRequest(tableName, input.requestId).then((Items) => ({ Items })),
   ]);
 
   if (!headerRes.Item || !lineRes.Item) {
@@ -1114,17 +1096,7 @@ export async function proposeRequestItemChange(
       throw err;
     }
 
-    const updatedLinesRes = await doc.send(
-      new ScanCommand({
-        TableName: tableName,
-        ConsistentRead: true,
-        FilterExpression: "PK = :pk AND entityType = :et",
-        ExpressionAttributeValues: {
-          ":pk": `REQUEST#${input.requestId}`,
-          ":et": "REQUEST_ITEM",
-        },
-      })
-    );
+    const updatedLinesRes = { Items: await loadRequestItems(tableName, input.requestId) };
 
     return {
       applied: true,
@@ -1222,17 +1194,7 @@ export async function proposeRequestItemChange(
     throw err;
   }
 
-  const unchangedLinesRes = await doc.send(
-    new ScanCommand({
-      TableName: tableName,
-      ConsistentRead: true,
-      FilterExpression: "PK = :pk AND entityType = :et",
-      ExpressionAttributeValues: {
-        ":pk": `REQUEST#${input.requestId}`,
-        ":et": "REQUEST_ITEM",
-      },
-    })
-  );
+  const unchangedLinesRes = { Items: await loadRequestItems(tableName, input.requestId) };
 
   return {
     applied: false,
@@ -1344,17 +1306,7 @@ export async function withdrawPendingNeedChange(
     throw err;
   }
 
-  const linesRes = await doc.send(
-    new ScanCommand({
-      TableName: tableName,
-      ConsistentRead: true,
-      FilterExpression: "PK = :pk AND entityType = :et",
-      ExpressionAttributeValues: {
-        ":pk": `REQUEST#${input.requestId}`,
-        ":et": "REQUEST_ITEM",
-      },
-    })
-  );
+  const linesRes = { Items: await loadRequestItems(tableName, input.requestId) };
 
   return {
     withdrawn: true,
