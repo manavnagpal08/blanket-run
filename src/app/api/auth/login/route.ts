@@ -4,10 +4,12 @@ import { CognitoJwtVerifier } from "aws-jwt-verify";
 import { createHmac, randomUUID } from "node:crypto";
 import { createSession } from "@/lib/security/session-store";
 import { consumeLoginAttempt } from "@/lib/security/login-limiter";
+import { trustedRequestOrigin } from "@/lib/security/request-origin";
 
 export async function POST(request: Request) {
   const origin = request.headers.get("origin");
-  if (!origin || origin !== `http://${request.headers.get("host")}`) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
+  const trusted = trustedRequestOrigin(request.headers.get("host"), process.env.PUBLIC_HTTPS_ORIGIN);
+  if (!trusted || origin !== trusted) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
   const pool = process.env.COGNITO_USER_POOL_ID, clientId = process.env.COGNITO_CLIENT_ID, secret = process.env.LOCAL_DEMO_PASSWORD;
   if (!pool || !clientId || !secret || secret.length < 24) return NextResponse.json({ error: "Login not configured" }, { status: 503 });
   try {

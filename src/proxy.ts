@@ -1,13 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { sessionActive } from "@/lib/security/session-store";
+import { trustedRequestOrigin } from "@/lib/security/request-origin";
 
 // Restricted single-operator demo gate, not multi-user authorization.
 // Bind the server to loopback as well; Host checks alone do not verify the client IP.
 export async function proxy(request: NextRequest) {
   const configured = process.env.LOCAL_DEMO_PASSWORD;
   const hostname = request.nextUrl.hostname.toLowerCase();
-  const localOrigin = `http://${request.headers.get("host") || request.nextUrl.host}`;
-  if (!["localhost", "127.0.0.1", "[::1]", "::1"].includes(hostname)) {
+  const localOrigin = trustedRequestOrigin(request.headers.get("host") || request.nextUrl.host, process.env.PUBLIC_HTTPS_ORIGIN);
+  if (!localOrigin || (!process.env.PUBLIC_HTTPS_ORIGIN && !["localhost", "127.0.0.1", "[::1]", "::1"].includes(hostname))) {
     return new NextResponse("Local demo only", { status: 403 });
   }
   if (!configured || configured.length < 24) {

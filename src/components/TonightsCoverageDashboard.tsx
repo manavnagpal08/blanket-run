@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { rankTonightsCoverage, summarizeDemand, filterCoverageItems } from "@/lib/coverage";
 import { coverageCsv } from "@/lib/coverage-export";
+import { buildHandoff } from "@/lib/handoff";
+import { isSnapshotRecent } from "@/lib/snapshot";
 import { claimAttemptSlot, getClaimAttemptId } from "@/lib/claim-attempt";
 import { toLocalDateTimeInput } from "@/lib/datetime";
 import {
@@ -122,7 +124,9 @@ export function TonightsCoverageDashboard() {
       setViewerRole(data.viewerRole === "coordinator" || data.viewerRole === "volunteer" ? data.viewerRole : null);
       setViewerSubject(typeof data.viewerSubject === "string" ? data.viewerSubject : null);
       setLiveDataFresh(true);
-      setLastSyncedAt(new Date());
+      const syncedAt = new Date();
+      setLastSyncedAt(syncedAt);
+      setClockNow(syncedAt.getTime());
 
       if (data.collectionPoints?.length && !invCpId) {
         setInvCpId(data.collectionPoints[0].id);
@@ -180,6 +184,7 @@ export function TonightsCoverageDashboard() {
     ]
   );
   const visibleRankedItems = filterCoverageItems(rankedItems, requestFilter, requestSearch);
+  const snapshotRecent = liveDataFresh && isSnapshotRecent(lastSyncedAt, clockNow);
 
   const stockSummary = useMemo(() => {
     return activeInventory.reduce(
@@ -187,11 +192,12 @@ export function TonightsCoverageDashboard() {
         acc[inv.itemType].available += inv.available;
         acc[inv.itemType].reserved += inv.reserved;
         acc[inv.itemType].delivered += inv.delivered;
+        acc[inv.itemType].writtenOff += inv.writtenOff ?? 0;
         return acc;
       },
       {
-        blankets: { available: 0, reserved: 0, delivered: 0 },
-        jackets: { available: 0, reserved: 0, delivered: 0 },
+        blankets: { available: 0, reserved: 0, delivered: 0, writtenOff: 0 },
+        jackets: { available: 0, reserved: 0, delivered: 0, writtenOff: 0 },
       }
     );
   }, [activeInventory]);
@@ -364,7 +370,7 @@ export function TonightsCoverageDashboard() {
     requestId: string;
     lines: ClaimLine[];
   }) {
-    if (params.lines.length === 0 || !viewerSubject) return;
+    if (params.lines.length === 0 || !viewerSubject || !ensureRecentSnapshot()) return;
     const slot = claimAttemptSlot({ ...params, viewerSubject });
     const createId = () => crypto.randomUUID();
     let idempotencyKey: string;
@@ -455,6 +461,14 @@ export function TonightsCoverageDashboard() {
     }
   }
 
+  function ensureRecentSnapshot(): boolean {
+    const now = Date.now();
+    if (liveDataFresh && isSnapshotRecent(lastSyncedAt, now)) return true;
+    setClockNow(now);
+    setLiveError("The dashboard snapshot is out of date. Refresh before continuing.");
+    return false;
+  }
+
   const focusRing =
     "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-900";
 
@@ -524,8 +538,9 @@ export function TonightsCoverageDashboard() {
                 </button>}
                 {viewerRole === "coordinator" && <button
                   type="button"
-                  disabled={!liveDataFresh || liveLoading}
+                  disabled={!snapshotRecent || liveLoading}
                   onClick={() => {
+                    if (!ensureRecentSnapshot()) return;
                     const csv = coverageCsv(liveRequests, liveShelters);
                     const url = URL.createObjectURL(new Blob(["\ufeff", csv], { type: "text/csv;charset=utf-8" }));
                     const link = document.createElement("a");
@@ -536,6 +551,29 @@ export function TonightsCoverageDashboard() {
                   }}
                   className={`btn-tactile rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-50 disabled:opacity-50 ${focusRing}`}
                 >Export needs snapshot</button>}
+                {viewerRole === "coordinator" && <button
+                  type="button"
+                  disabled={!snapshotRecent || liveLoading || !lastSyncedAt}
+                  onClick={async () => {
+                    if (!lastSyncedAt || !ensureRecentSnapshot()) return;
+                    try {
+                      await navigator.clipboard.writeText(buildHandoff({
+                        syncedAt: lastSyncedAt,
+                        blankets: stockSummary.blankets.available,
+                        jackets: stockSummary.jackets.available,
+                        outstanding: demandSummary.outstanding,
+                        reserved: demandSummary.reserved,
+                        fulfilled: demandSummary.fulfilled,
+                        writtenOff: stockSummary.blankets.writtenOff + stockSummary.jackets.writtenOff,
+                        unresolved: liveRequests.reduce((count, request) => count + Object.keys(request.pendingNeedChanges ?? {}).length, 0),
+                      }));
+                      setActionMessage("Shift handoff copied. It contains aggregate counts only.");
+                    } catch {
+                      setLiveError("Could not copy the handoff. Check clipboard permissions and try again.");
+                    }
+                  }}
+                  className={`btn-tactile rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-50 disabled:opacity-50 ${focusRing}`}
+                >Copy shift handoff</button>}
                 <button
                   type="button"
                   onClick={() => void fetchLiveDashboard()}
@@ -580,7 +618,7 @@ export function TonightsCoverageDashboard() {
             <span className="font-semibold text-stone-900">
               {viewerRole === "volunteer" ? "Volunteer workspace" : "Coordinator workspace"}:
             </span>{" "}
-            {" "}Connected to AWS DynamoDB. {liveDataFresh && lastSyncedAt ? `Last refreshed at ${lastSyncedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.` : "Live data has not been refreshed."} Keep this local demo limited to fictional data.
+            {" "}Connected to AWS DynamoDB. {lastSyncedAt ? `Last refreshed at ${lastSyncedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.` : "Live data has not been refreshed."} {lastSyncedAt && !snapshotRecent ? "Refresh before reserving or exporting; this snapshot may be out of date. " : ""}Keep this local demo limited to fictional data.
           </div>
         )}
 
@@ -648,6 +686,7 @@ export function TonightsCoverageDashboard() {
             <p className="mt-1 text-xs text-stone-500">
               Blankets &amp; jackets unreserved
             </p>
+            {stockSummary.blankets.writtenOff + stockSummary.jackets.writtenOff > 0 && <p className="mt-1 text-xs text-stone-600">{stockSummary.blankets.writtenOff + stockSummary.jackets.writtenOff} units written off</p>}
           </div>
 
           <div className="dashboard-card rounded-2xl border border-rose-200/80 bg-white p-4 shadow-xs">
@@ -1315,7 +1354,7 @@ export function TonightsCoverageDashboard() {
                           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-stone-200 pt-3">
                             <button
                               type="button"
-                              disabled={submitting || !liveDataFresh || !viewerSubject}
+                              disabled={submitting || !snapshotRecent || !viewerSubject}
                               onClick={() =>
                                 void handleClaimCoverage({
                                   collectionPointId:

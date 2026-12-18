@@ -22,6 +22,7 @@ During winter, volunteer groups collect blankets and jackets at collection point
    - Displays a transparent stock-coverage suggestion (`min(available, outstanding)` and `max(0, outstanding - available)`), choosing the collection point covering the most units (ties broken by name) and explicitly labeling it as a stock-coverage suggestion—not route distance or safety.
    - Keeps **Available**, **Outstanding**, **Reserved**, and **Delivered** totals strictly separate.
    - Refreshes age and overdue indicators while the dashboard is open; lets coordinators search shelter names or areas, filter urgent or stale requests, see the last refresh time, and export a spreadsheet-safe CSV snapshot.
+   - Lets coordinators copy a timestamped shift handoff containing aggregate counts only. Reservations, exports and handoffs require a dashboard refresh within the last five minutes; concurrent changes can still happen immediately after a refresh.
 2. **Sample Mode vs. Live AWS DynamoDB Mode**
    - Visibly separates fictional in-memory sample data (`Sample Demo`) from live AWS DynamoDB persistence (`Live AWS`).
 3. **Atomic Claims & Delivery Lifecycle (`TransactWriteItems`)**
@@ -77,7 +78,7 @@ npm run build
 
 - **Multi-user authorization:** Cognito coordinator and volunteer sessions and owner-bound claims are implemented for a single organization. Logout revokes the stored session. New sessions and login-rate records use DynamoDB TTL where configured; older session records need manual cleanup. The shared per-account login limit is not a complete anti-abuse system, and organization isolation is not implemented. Keep this app local; legacy unowned claims are unavailable to volunteers. See [the organization isolation plan](ORGANIZATION_ISOLATION_PLAN.md).
 - **Scale:** Claim lookup for changed requests and dashboard aggregation still scan the table. Reads are paginated, but a production deployment needs indexes, scoped queries and load testing.
-- **HTTPS:** The origin-policy helper is groundwork only and is not wired to request handling; the app still enforces local HTTP access. No public HTTPS deployment has been configured.
+- **HTTPS:** Origin checks are centralized, but a public HTTPS origin remains blocked until tenant isolation is implemented and verified. No public HTTPS deployment has been configured; see [the deployment plan](HTTPS_DEPLOYMENT_PLAN.md).
 - **Notifications, Maps, Route Optimization, AI:** Out of scope for MVP. No automated notifications are sent to volunteers.
 
 ## Planning & Submission Documents
