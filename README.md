@@ -1,6 +1,6 @@
 # Blanket Run
 
-**Local demo access:** Stop any previously running server. Set a strong `LOCAL_DEMO_PASSWORD` (at least 24 characters) in your ignored `.env.local`, then restart with `npm run dev`. The server binds to `127.0.0.1`. Open `http://127.0.0.1:3000` and use username `coordinator` with that password. Never publish the password. This is a single-operator local demo gate, not Cognito or multi-user authorization; do not expose it publicly or use real personal data. See `SECURITY_IMPLEMENTATION.md`.
+**Local demo access:** Stop any previously running server and start `npm run dev`. Open `http://127.0.0.1:3000/login` and sign in as `coordinator` with `COGNITO_DEMO_PASSWORD` from the ignored `.env.local`. A separate local Basic password gate remains available. Never publish credentials. Cognito is limited to a single coordinator; volunteer ownership and multi-user authorization are not implemented. Do not expose the app publicly or use real personal data. See `SECURITY_IMPLEMENTATION.md`.
 
 **Winter Hacks MVP** — A responsive volunteer coordination app for winter blanket and jacket distribution, built with Next.js, TypeScript, and AWS DynamoDB.
 
@@ -71,7 +71,7 @@ npm run build
 
 ## Limitations & Unimplemented Features
 
-- **Multi-user authentication & authorization (Phase 4):** Not implemented. A single shared local demo password is active; no Cognito user pool or individual session layer is configured. Keep this app local.
+- **Multi-user authentication & authorization (Phase 4):** Not implemented. Cognito coordinator sign-in and a separate Basic fallback are local demo mechanisms; no volunteer ownership or organization isolation exists. Keep this app local.
 - **Notifications, Maps, Route Optimization, AI:** Out of scope for MVP. No automated notifications are sent to volunteers.
 
 ## Planning & Submission Documents

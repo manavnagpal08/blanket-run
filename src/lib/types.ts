@@ -83,6 +83,7 @@ export interface ClaimStatusEvent {
 }
 
 export interface Claim {
+  receipt?: { recordedAt: string; recordedBy: string; type: "SELF_REPORTED_FULL"; lines: ClaimLine[] };
   id: string;
   collectionPointId: string;
   shelterId: string;

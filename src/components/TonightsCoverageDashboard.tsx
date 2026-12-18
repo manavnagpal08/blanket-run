@@ -1456,6 +1456,9 @@ export function TonightsCoverageDashboard() {
                           .map((l) => `${l.quantity} ${l.itemType}`)
                           .join(" · ")}
                       </p>
+                      {claim.receipt && (
+                        <p className="mt-1 text-stone-600">Full delivery self-reported by {claim.receipt.recordedBy} at {new Date(claim.receipt.recordedAt).toLocaleString()}. Partial receipts are not supported.</p>
+                      )}
                       {affectedPending.length > 0 &&
                         (claim.status === "CLAIMED" ||
                           claim.status === "PICKED_UP") && (
@@ -1508,7 +1511,7 @@ export function TonightsCoverageDashboard() {
                             }
                             className={`btn-tactile rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 ${focusRing}`}
                           >
-                            Mark Delivered
+                            Record full delivery (self-reported)
                           </button>
                         )}
                       </div>

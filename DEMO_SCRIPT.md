@@ -30,4 +30,4 @@
 
 ## 2:15 – 2:45 | Real AWS Verification & Honest Limitations
 - **Show:** Briefly show the `blanket-run` DynamoDB table in `us-east-1` (or `npm test` output) confirming `TransactWriteItems` and conditional writes.
-- **Close:** State clearly that Phase 4 Cognito authentication/authorization is not yet implemented, so this prototype remains local-only with fictional data.
+- **Close:** State clearly that Cognito coordinator sign-in is available, but volunteer authorization and organization isolation are not implemented; this prototype remains local-only with fictional data.

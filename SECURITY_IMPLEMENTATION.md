@@ -2,6 +2,8 @@
 
 The application has a single-operator local demonstration gate, not multi-user identity or authorization. Do not expose it publicly or use real personal data. AWS identity credentials on the server do not authenticate end users.
 
+A local coordinator Cognito sign-in is also available at `http://127.0.0.1:3000/login` after restarting. The username is `coordinator`; the Cognito password is in the ignored `.env.local` variable `COGNITO_DEMO_PASSWORD`. Keep credentials out of Git and recordings. This does not implement volunteers or organization isolation. The in-memory lockout is single-process only. Logout clears the browser cookie but cannot revoke a copied cookie before its 30-minute expiration. Production-mode secure cookies require HTTPS; use the dev server for the local HTTP demo.
+
 The normal `npm run dev` and `npm start` scripts bind to `127.0.0.1`. Set `LOCAL_DEMO_PASSWORD` to a strong secret of at least 24 characters in the ignored `.env.local` file, then restart the server. Open `http://127.0.0.1:3000` and authenticate as `coordinator` using that secret. A server already running before this change must be stopped and restarted; its previous binding may be broader. The gate requires same-origin requests for mutations and rejects missing credentials. Basic authentication is protected only by the local network boundary here: it is not safe for public deployment, does not support individual identities, roles, logout, session revocation or organization isolation. Do not expose the port, reverse-proxy it, or use public tunnels. Middleware's Host check is not an independent network security boundary.
 
 Before multi-user deployment:

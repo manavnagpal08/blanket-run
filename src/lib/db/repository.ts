@@ -122,6 +122,7 @@ export async function listLiveDashboardData(tableName = getTableName()): Promise
         shelterId: item.shelterId as string,
         requestId: item.requestId as string,
         volunteerLabel: item.volunteerLabel as string,
+        receipt: item.receipt as Claim["receipt"],
         status: item.status as ClaimStatus,
         lines: item.lines as ClaimLine[],
         idempotencyKey: item.idempotencyKey as string,
@@ -509,6 +510,7 @@ function toClaimModel(item: Record<string, unknown>): Claim {
     shelterId: item.shelterId as string,
     requestId: item.requestId as string,
     volunteerLabel: item.volunteerLabel as string,
+    receipt: item.receipt as Claim["receipt"],
     status: item.status as ClaimStatus,
     lines: item.lines as ClaimLine[],
     idempotencyKey: item.idempotencyKey as string,
@@ -853,7 +855,8 @@ export async function transitionClaimStatus(
         TableName: tableName,
         Key: { PK: `CLAIM#${input.claimId}`, SK: "METADATA" },
         UpdateExpression:
-          "SET #status = :target, updatedAt = :now, statusHistory = list_append(statusHistory, :evt)",
+          "SET #status = :target, updatedAt = :now, statusHistory = list_append(statusHistory, :evt)" +
+          (input.targetStatus === "DELIVERED" ? ", receipt = :receipt" : ""),
         ConditionExpression: "#status = :expected",
         ExpressionAttributeNames: { "#status": "status" },
         ExpressionAttributeValues: {
@@ -861,6 +864,7 @@ export async function transitionClaimStatus(
           ":expected": expectedCurrent,
           ":now": now,
           ":evt": [event],
+          ...(input.targetStatus === "DELIVERED" ? { ":receipt": { recordedAt: now, recordedBy: input.actor, type: "SELF_REPORTED_FULL", lines: current.lines } } : {}),
         },
       },
     },
@@ -947,6 +951,7 @@ export async function transitionClaimStatus(
       status: input.targetStatus,
       updatedAt: now,
       statusHistory: [...current.statusHistory, event],
+      ...(input.targetStatus === "DELIVERED" ? { receipt: { recordedAt: now, recordedBy: input.actor, type: "SELF_REPORTED_FULL" as const, lines: current.lines } } : {}),
     };
   } catch (err: unknown) {
     if (

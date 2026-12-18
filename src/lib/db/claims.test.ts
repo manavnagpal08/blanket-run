@@ -243,6 +243,10 @@ describe("Phase 3 Atomic Claims & Transitions (real AWS blanket-run table)", () 
     ).rejects.toThrow(/CONFLICT: Cannot transition/);
 
     snap = await listLiveDashboardData(tableName);
+    const receipt = snap.claims.find((claim) => claim.id === winner.claim.id)?.receipt;
+    expect(receipt?.type).toBe("SELF_REPORTED_FULL");
+    expect(receipt?.recordedBy).toBe("Vol");
+    expect(receipt?.lines).toEqual([{ itemType: "blankets", quantity: 15 }]);
     const invB2 = snap.inventory.find(
       (i) => i.collectionPointId === cp.id && i.itemType === "blankets"
     )!;
