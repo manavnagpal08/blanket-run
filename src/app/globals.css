@@ -23,6 +23,19 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.dashboard-intro {
+  background: radial-gradient(circle at 92% 12%, rgba(181, 214, 195, 0.65), transparent 38%), linear-gradient(135deg, #f1f8f0, #fcfaf5 72%);
+}
+
+.dashboard-card {
+  box-shadow: 0 8px 28px -24px rgba(28, 45, 37, 0.45);
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .dashboard-card { transition: box-shadow 180ms ease-out, transform 180ms ease-out; }
+  .dashboard-card:hover { transform: translateY(-2px); box-shadow: 0 14px 30px -22px rgba(28, 45, 37, 0.4); }
+}
+
 /* Instant pointer-down tactile feedback */
 .btn-tactile {
   transition: transform 100ms ease-out, background-color 150ms ease,

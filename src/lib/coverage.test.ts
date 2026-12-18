@@ -4,6 +4,8 @@ import {
   isRequestPastDue,
   isRequestStale,
   rankTonightsCoverage,
+  summarizeDemand,
+  filterCoverageItems,
 } from "./coverage";
 import {
   SAMPLE_COLLECTION_POINTS,
@@ -20,6 +22,22 @@ import {
 } from "./validation";
 
 describe("Blanket Run Phase 1 coverage & accounting", () => {
+  it("includes fully reserved and completed requests in totals", () => {
+    const request = SAMPLE_REQUESTS[0];
+    const totals = summarizeDemand([
+      { ...request, items: [{ itemType: "blankets", requested: 10, reserved: 10, fulfilled: 0 }] },
+      { ...request, id: "completed", items: [{ itemType: "jackets", requested: 5, reserved: 0, fulfilled: 5 }] },
+    ]);
+    expect(totals).toEqual({ requested: 15, reserved: 10, fulfilled: 5, outstanding: 0 });
+  });
+
+  it("searches shelter names and areas while respecting urgency filters", () => {
+    const ranked = rankTonightsCoverage({ requests: SAMPLE_REQUESTS, shelters: SAMPLE_SHELTERS, collectionPoints: SAMPLE_COLLECTION_POINTS, inventory: SAMPLE_INVENTORY, now: new Date(SAMPLE_NOW_ISO) });
+    const shelter = ranked[0].shelter;
+    expect(filterCoverageItems(ranked, "all", shelter.name.toUpperCase()).map(item => item.shelter.id)).toContain(shelter.id);
+    expect(filterCoverageItems(ranked, "urgent", "no matching shelter")).toHaveLength(0);
+    expect(filterCoverageItems(ranked, "urgent", "").every(item => item.request.priority === "urgent")).toBe(true);
+  });
   it("computes 20 blankets / 5 jackets coverage and 5 jackets shortage for 30/5 stock vs 20/10 demand", () => {
     const northside = SAMPLE_COLLECTION_POINTS.find(
       (cp) => cp.id === "cp-sample-northside"

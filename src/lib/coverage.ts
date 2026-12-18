@@ -12,6 +12,28 @@ import { getOutstandingQuantity } from "./validation";
 
 export const DEFAULT_STALE_THRESHOLD_HOURS = 24;
 
+/** Include fully reserved and fulfilled requests in the dashboard totals. */
+export function summarizeDemand(requests: ShelterRequest[]) {
+  return requests.reduce((total, request) => {
+    for (const item of request.items) {
+      total.requested += item.requested;
+      total.reserved += item.reserved;
+      total.fulfilled += item.fulfilled;
+      total.outstanding += Math.max(0, getOutstandingQuantity(item));
+    }
+    return total;
+  }, { requested: 0, reserved: 0, fulfilled: 0, outstanding: 0 });
+}
+
+export function filterCoverageItems(items: RankedCoverageItem[], filter: "all" | "urgent" | "review", search: string) {
+  const query = search.trim().toLocaleLowerCase();
+  return items.filter((item) => {
+    const matchesFilter = filter === "all" || (filter === "urgent" && item.request.priority === "urgent") || (filter === "review" && (item.isStale || item.isPastDue));
+    const matchesSearch = !query || [item.shelter.name, item.shelter.areaLabel].some((value) => value.toLocaleLowerCase().includes(query));
+    return matchesFilter && matchesSearch;
+  });
+}
+
 export function isRequestStale(
   lastConfirmedAt: string,
   now: Date,

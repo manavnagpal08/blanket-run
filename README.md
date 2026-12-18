@@ -21,7 +21,7 @@ During winter, volunteer groups collect blankets and jackets at collection point
    - Flags requests unconfirmed for 24+ hours (`Needs reconfirmation`) and past-due requests without hiding them.
    - Displays a transparent stock-coverage suggestion (`min(available, outstanding)` and `max(0, outstanding - available)`), choosing the collection point covering the most units (ties broken by name) and explicitly labeling it as a stock-coverage suggestion—not route distance or safety.
    - Keeps **Available**, **Outstanding**, **Reserved**, and **Delivered** totals strictly separate.
-   - Refreshes age and overdue indicators while the dashboard is open; lets coordinators filter urgent or stale requests and export a spreadsheet-safe CSV snapshot.
+   - Refreshes age and overdue indicators while the dashboard is open; lets coordinators search shelter names or areas, filter urgent or stale requests, see the last refresh time, and export a spreadsheet-safe CSV snapshot.
 2. **Sample Mode vs. Live AWS DynamoDB Mode**
    - Visibly separates fictional in-memory sample data (`Sample Demo`) from live AWS DynamoDB persistence (`Live AWS`).
 3. **Atomic Claims & Delivery Lifecycle (`TransactWriteItems`)**

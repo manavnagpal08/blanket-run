@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { rankTonightsCoverage } from "@/lib/coverage";
+import { rankTonightsCoverage, summarizeDemand, filterCoverageItems } from "@/lib/coverage";
 import { coverageCsv } from "@/lib/coverage-export";
 import { claimAttemptSlot, getClaimAttemptId } from "@/lib/claim-attempt";
 import { toLocalDateTimeInput } from "@/lib/datetime";
@@ -56,6 +56,7 @@ export function TonightsCoverageDashboard() {
   const [viewerSubject, setViewerSubject] = useState<string | null>(null);
   const [showManagePanel, setShowManagePanel] = useState(false);
   const [requestFilter, setRequestFilter] = useState<"all" | "urgent" | "review">("all");
+  const [requestSearch, setRequestSearch] = useState("");
   const [clockNow, setClockNow] = useState(() => Date.now());
   const [selectedPointByReq, setSelectedPointByReq] = useState<
     Record<string, string>
@@ -68,6 +69,7 @@ export function TonightsCoverageDashboard() {
   // Live DynamoDB state
   const [liveLoading, setLiveLoading] = useState(true);
   const [liveDataFresh, setLiveDataFresh] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
   const [liveError, setLiveError] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [livePoints, setLivePoints] = useState<CollectionPoint[]>([]);
@@ -120,6 +122,7 @@ export function TonightsCoverageDashboard() {
       setViewerRole(data.viewerRole === "coordinator" || data.viewerRole === "volunteer" ? data.viewerRole : null);
       setViewerSubject(typeof data.viewerSubject === "string" ? data.viewerSubject : null);
       setLiveDataFresh(true);
+      setLastSyncedAt(new Date());
 
       if (data.collectionPoints?.length && !invCpId) {
         setInvCpId(data.collectionPoints[0].id);
@@ -176,11 +179,7 @@ export function TonightsCoverageDashboard() {
       referenceNow,
     ]
   );
-  const visibleRankedItems = rankedItems.filter((item) =>
-    requestFilter === "all" ||
-    (requestFilter === "urgent" && item.request.priority === "urgent") ||
-    (requestFilter === "review" && (item.isStale || item.isPastDue))
-  );
+  const visibleRankedItems = filterCoverageItems(rankedItems, requestFilter, requestSearch);
 
   const stockSummary = useMemo(() => {
     return activeInventory.reduce(
@@ -197,17 +196,7 @@ export function TonightsCoverageDashboard() {
     );
   }, [activeInventory]);
 
-  const demandSummary = useMemo(() => {
-    return rankedItems.reduce(
-      (acc, item) => ({
-        requested: acc.requested + item.totals.requested,
-        reserved: acc.reserved + item.totals.reserved,
-        fulfilled: acc.fulfilled + item.totals.fulfilled,
-        outstanding: acc.outstanding + item.totals.outstanding,
-      }),
-      { requested: 0, reserved: 0, fulfilled: 0, outstanding: 0 }
-    );
-  }, [rankedItems]);
+  const demandSummary = useMemo(() => summarizeDemand(activeRequests), [activeRequests]);
 
   const exceptionQueueItems = useMemo(() => {
     if (mode !== "live") return [];
@@ -478,6 +467,7 @@ export function TonightsCoverageDashboard() {
       >
         <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">
           <div className="flex items-center gap-2.5">
+            <span aria-hidden="true" className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-900 text-base font-semibold text-white">✳</span>
             <span className="text-sm font-semibold tracking-tight text-stone-900">
               Blanket Run
             </span>
@@ -573,7 +563,7 @@ export function TonightsCoverageDashboard() {
               </span>
               <span className="text-xs text-amber-800">
                 Reference time:{" "}
-                {formatDateTime(SAMPLE_NOW_ISO, "America/New_York")}
+                {formatDateTime(SAMPLE_NOW_ISO, "Asia/Kolkata")}
               </span>
             </div>
             <p className="mt-1 text-xs leading-relaxed text-amber-900">
@@ -588,11 +578,9 @@ export function TonightsCoverageDashboard() {
             className="mb-6 rounded-2xl border border-stone-200 bg-white p-4 text-xs text-stone-700 shadow-xs"
           >
             <span className="font-semibold text-stone-900">
-              Local Coordinator Environment (Unauthenticated Demo):
+              {viewerRole === "volunteer" ? "Volunteer workspace" : "Coordinator workspace"}:
             </span>{" "}
-            Connected to AWS DynamoDB (<code className="font-mono">blanket-run</code>).
-            Keep this app local and use non-sensitive organization labels until
-            Phase 4 authentication is added.
+            {" "}Connected to AWS DynamoDB. {liveDataFresh && lastSyncedAt ? `Last refreshed at ${lastSyncedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.` : "Live data has not been refreshed."} Keep this local demo limited to fictional data.
           </div>
         )}
 
@@ -639,14 +627,10 @@ export function TonightsCoverageDashboard() {
         )}
 
         {/* Header */}
-        <header className="mb-6">
-          <h1 className="display-heading text-3xl font-bold text-stone-900 sm:text-4xl">
-            Tonight&apos;s Coverage
-          </h1>
-          <p className="mt-2 max-w-2xl text-sm text-stone-600">
-            Prioritized shelter needs for tonight, transparent stock-coverage
-            suggestions, and atomic volunteer reservations.
-          </p>
+        <header className="dashboard-intro mb-6 overflow-hidden rounded-3xl border border-emerald-900/10 px-5 py-7 sm:px-7 sm:py-8">
+          <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-emerald-800">Winter relief workspace</p>
+          <h1 className="display-heading text-3xl font-bold text-stone-900 sm:text-4xl">Tonight&apos;s Coverage</h1>
+          <p className="mt-3 max-w-xl text-sm leading-6 text-stone-700">See what shelters need, reserve available supplies, and keep every delivery on track.</p>
         </header>
 
         {/* Summary Strip: Available, Reserved, Delivered, Outstanding kept distinct */}
@@ -654,20 +638,19 @@ export function TonightsCoverageDashboard() {
           aria-label="Supply and demand summary"
           className="mb-8 grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4"
         >
-          <div className="rounded-2xl border border-stone-200/90 bg-white p-4 shadow-xs">
+          <div className="dashboard-card rounded-2xl border border-stone-200/90 bg-white p-4 shadow-xs">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
               Available Stock
             </p>
             <p className="tabular-nums mt-2 text-lg font-bold text-stone-900 sm:text-xl">
-              {stockSummary.blankets.available}b ·{" "}
-              {stockSummary.jackets.available}j
+              {stockSummary.blankets.available} blankets · {stockSummary.jackets.available} jackets
             </p>
             <p className="mt-1 text-xs text-stone-500">
               Blankets &amp; jackets unreserved
             </p>
           </div>
 
-          <div className="rounded-2xl border border-rose-200/80 bg-white p-4 shadow-xs">
+          <div className="dashboard-card rounded-2xl border border-rose-200/80 bg-white p-4 shadow-xs">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-rose-700">
               Outstanding Need
             </p>
@@ -679,7 +662,7 @@ export function TonightsCoverageDashboard() {
             </p>
           </div>
 
-          <div className="rounded-2xl border border-amber-200/80 bg-white p-4 shadow-xs">
+          <div className="dashboard-card rounded-2xl border border-amber-200/80 bg-white p-4 shadow-xs">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-800">
               Reserved (In Progress)
             </p>
@@ -691,7 +674,7 @@ export function TonightsCoverageDashboard() {
             </p>
           </div>
 
-          <div className="rounded-2xl border border-emerald-200/80 bg-white p-4 shadow-xs">
+          <div className="dashboard-card rounded-2xl border border-emerald-200/80 bg-white p-4 shadow-xs">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-800">
               Delivered (Fulfilled)
             </p>
@@ -699,7 +682,7 @@ export function TonightsCoverageDashboard() {
               {demandSummary.fulfilled} units
             </p>
             <p className="mt-1 text-xs text-stone-500">
-              Confirmed delivered
+              Self-reported as delivered
             </p>
           </div>
         </section>
@@ -1104,6 +1087,10 @@ export function TonightsCoverageDashboard() {
               Order: Urgent → Earliest needed-by → Oldest created
             </p>
             <label className="text-xs font-medium text-stone-700">
+              <span className="sr-only">Search shelters or areas</span>
+              <input type="search" value={requestSearch} onChange={(event) => setRequestSearch(event.target.value)} placeholder="Search shelters or areas" className={`w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm sm:w-56 ${focusRing}`} />
+            </label>
+            <label className="text-xs font-medium text-stone-700">
               Show{" "}
               <select aria-label="Filter shelter requests" value={requestFilter} onChange={(event) => setRequestFilter(event.target.value as "all" | "urgent" | "review")} className="rounded-lg border border-stone-300 bg-white px-2 py-1.5">
                 <option value="all">All requests</option>
@@ -1133,7 +1120,7 @@ export function TonightsCoverageDashboard() {
           )}
 
           {rankedItems.length > 0 && visibleRankedItems.length === 0 && (
-            <p className="rounded-2xl border border-dashed border-stone-300 bg-white p-5 text-sm text-stone-600">No requests match this filter.</p>
+            <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-5 text-sm text-stone-600"><p>No requests match your search and filter.</p><button type="button" onClick={() => { setRequestFilter("all"); setRequestSearch(""); }} className={`mt-2 font-semibold text-emerald-800 underline ${focusRing}`}>Clear filters</button></div>
           )}
           {visibleRankedItems.map((item) => {
             const selectedPointId =
