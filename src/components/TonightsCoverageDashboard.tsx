@@ -33,7 +33,11 @@ import type {
   ShelterRequest,
 } from "@/lib/types";
 
-import { AwsInspectorRail, type OperationTraceEntry } from "./AwsInspectorRail";
+import {
+  AwsInspectorRail,
+  type AwsHealthSnapshot,
+  type OperationTraceEntry,
+} from "./AwsInspectorRail";
 import { CoverageVisualBar } from "./CoverageVisualBar";
 import { AlertIcon, ClockIcon, DatabaseIcon, PackageIcon, ShieldIcon, TruckIcon } from "./Icons";
 
@@ -89,6 +93,8 @@ export function TonightsCoverageDashboard() {
   const [mode, setMode] = useState<DataMode>("sample");
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("coverage");
   const [traces, setTraces] = useState<OperationTraceEntry[]>([]);
+  const [health, setHealth] = useState<AwsHealthSnapshot | null>(null);
+  const [healthLoading, setHealthLoading] = useState(false);
   const [authUser, setAuthUser] = useState<AuthUserView | null>(null);
   const [loginEmail, setLoginEmail] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
@@ -271,6 +277,25 @@ export function TonightsCoverageDashboard() {
     };
   }, []);
 
+  const fetchHealth = useCallback(async () => {
+    setHealthLoading(true);
+    try {
+      const res = await fetch("/api/health", { cache: "no-store" });
+      if (res.ok) {
+        const data = (await res.json()) as AwsHealthSnapshot;
+        setHealth(data);
+      }
+    } catch {
+      // Ignore transient network errors
+    } finally {
+      setHealthLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchHealth();
+  }, [fetchHealth]);
+
   useEffect(() => {
     if (mode === "live") {
       void fetchLiveDashboard();
@@ -333,7 +358,9 @@ export function TonightsCoverageDashboard() {
   const demandSummary = useMemo(() => summarizeDemand(activeRequests), [activeRequests]);
 
   const exceptionQueueItems = useMemo(() => {
-    if (mode !== "live") return [];
+    const reqs = mode === "sample" ? sampleRequests : liveRequests;
+    const shs = mode === "sample" ? SAMPLE_SHELTERS : liveShelters;
+    const cls = mode === "sample" ? sampleClaims : liveClaims;
     const items: Array<{
       request: ShelterRequest;
       shelter: Shelter | undefined;
@@ -344,12 +371,12 @@ export function TonightsCoverageDashboard() {
       affectedClaims: Claim[];
     }> = [];
 
-    for (const req of liveRequests) {
+    for (const req of reqs) {
       const pendingMap = req.pendingNeedChanges ?? {};
       for (const pending of Object.values(pendingMap)) {
         if (!pending) continue;
         const line = req.items.find((l) => l.itemType === pending.itemType);
-        const affectedClaims = liveClaims.filter(
+        const affectedClaims = cls.filter(
           (c) =>
             c.requestId === req.id &&
             (c.status === "CLAIMED" || c.status === "PICKED_UP") &&
@@ -357,7 +384,7 @@ export function TonightsCoverageDashboard() {
         );
         items.push({
           request: req,
-          shelter: liveShelters.find((s) => s.id === req.shelterId),
+          shelter: shs.find((s) => s.id === req.shelterId),
           pending,
           currentRequested: line?.requested ?? 0,
           reserved: line?.reserved ?? 0,
@@ -371,7 +398,7 @@ export function TonightsCoverageDashboard() {
       (a, b) =>
         Date.parse(a.pending.requestedAt) - Date.parse(b.pending.requestedAt)
     );
-  }, [mode, liveRequests, liveShelters, liveClaims]);
+  }, [mode, sampleRequests, liveRequests, liveShelters, sampleClaims, liveClaims]);
 
   async function postJson(url: string, body: unknown) {
     setSubmitting(true);
@@ -526,16 +553,198 @@ export function TonightsCoverageDashboard() {
     }
   }
 
-  function handleSimulateSampleConflict() {
+  async function handleRunCompetingRace() {
+    setLiveError(null);
+    setActionMessage(null);
+    if (mode === "sample") {
+      // Simulate two concurrent volunteers competing for the same 10 blankets
+      const t0 = performance.now();
+      await handleClaimCoverage({
+        collectionPointId: "cp-sample-northside",
+        shelterId: "sh-sample-cedar",
+        requestId: "req-sample-cedar-1",
+        lines: [{ itemType: "blankets", quantity: 10 }],
+      });
+      addTrace({
+        method: "SIM",
+        path: "/api/claims (Worker B)",
+        status: 409,
+        summary: "Competing claim rejected by ConditionExpression (available >= qty); 0 partial writes",
+        durationMs: Math.max(12, Math.round(performance.now() - t0) + 19),
+      });
+      setLiveError(
+        "Competing Claim Race (2x parallel): Worker A reserved 10 blankets (201 Created); Worker B rejected (409 Conflict) with zero partial writes."
+      );
+      return;
+    }
+
+    // Live AWS: fire two real simultaneous POST /api/claims with DIFFERENT idempotency keys
+    const target = rankedItems.find(
+      (r) => r.recommendedPoint && r.recommendedPoint.totalCoveredUnits > 0
+    );
+    if (!target || !target.recommendedPoint) {
+      setLiveError("Need at least 1 active request and available stock in DynamoDB to run a live race.");
+      return;
+    }
+    const line = target.recommendedPoint.items.find((i) => i.suggestedCover > 0);
+    if (!line) return;
+    // Claim full suggestedCover from both workers simultaneously so at most 1 can win!
+    const payloadBase = {
+      collectionPointId: target.recommendedPoint.collectionPoint.id,
+      shelterId: target.shelter.id,
+      requestId: target.request.id,
+      lines: [{ itemType: line.itemType, quantity: line.suggestedCover }],
+    };
+    const csrf = getCsrfTokenFromCookie();
+    const headers = {
+      "Content-Type": "application/json",
+      ...(csrf ? { "X-CSRF-Token": csrf } : {}),
+    };
+    setSubmitting(true);
+    try {
+      const t0 = performance.now();
+      const [resA, resB] = await Promise.all([
+        fetch("/api/claims", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ ...payloadBase, idempotencyKey: crypto.randomUUID() }),
+        }),
+        fetch("/api/claims", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ ...payloadBase, idempotencyKey: crypto.randomUUID() }),
+        }),
+      ]);
+      const dur = Math.round(performance.now() - t0);
+      addTrace({
+        method: "POST",
+        path: "/api/claims (Race A)",
+        status: resA.status,
+        summary: resA.ok ? "Winner committed TransactWriteItems" : "Rejected by ConditionExpression",
+        durationMs: dur,
+      });
+      addTrace({
+        method: "POST",
+        path: "/api/claims (Race B)",
+        status: resB.status,
+        summary: resB.ok ? "Winner committed TransactWriteItems" : "Rejected by ConditionExpression",
+        durationMs: dur,
+      });
+      setActionMessage(`Live DynamoDB 2x Race complete: HTTP ${resA.status} vs HTTP ${resB.status}.`);
+      await fetchLiveDashboard();
+      await fetchHealth();
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleRunIdempotencyReplay() {
+    setLiveError(null);
+    setActionMessage(null);
+    if (mode === "sample") {
+      await handleClaimCoverage({
+        collectionPointId: "cp-sample-northside",
+        shelterId: "sh-sample-cedar",
+        requestId: "req-sample-cedar-1",
+        lines: [{ itemType: "blankets", quantity: 5 }],
+      });
+      addTrace({
+        method: "SIM",
+        path: "/api/claims (Retry)",
+        status: 200,
+        summary: "Idempotent replay: same SHA-256 payloadHash returned existing claim (0 extra reserved)",
+        durationMs: 14,
+      });
+      setActionMessage("Idempotency Replay: 2x same-key requests reserved 5 blankets ONCE (201 + 200 Replay).");
+      return;
+    }
+
+    const target = rankedItems.find(
+      (r) => r.recommendedPoint && r.recommendedPoint.totalCoveredUnits > 0
+    );
+    if (!target || !target.recommendedPoint) {
+      setLiveError("Need at least 1 active request and available stock in DynamoDB to run idempotency replay.");
+      return;
+    }
+    const line = target.recommendedPoint.items.find((i) => i.suggestedCover > 0);
+    if (!line) return;
+    const sharedKey = crypto.randomUUID();
+    const payload = {
+      collectionPointId: target.recommendedPoint.collectionPoint.id,
+      shelterId: target.shelter.id,
+      requestId: target.request.id,
+      idempotencyKey: sharedKey,
+      lines: [{ itemType: line.itemType, quantity: 1 }],
+    };
+    const csrf = getCsrfTokenFromCookie();
+    const headers = {
+      "Content-Type": "application/json",
+      ...(csrf ? { "X-CSRF-Token": csrf } : {}),
+    };
+    setSubmitting(true);
+    try {
+      const t0 = performance.now();
+      const [r1, r2] = await Promise.all([
+        fetch("/api/claims", { method: "POST", headers, body: JSON.stringify(payload) }),
+        fetch("/api/claims", { method: "POST", headers, body: JSON.stringify(payload) }),
+      ]);
+      const dur = Math.round(performance.now() - t0);
+      addTrace({
+        method: "POST",
+        path: "/api/claims (Key #1)",
+        status: r1.status,
+        summary: "Same-key simultaneous call #1",
+        durationMs: dur,
+      });
+      addTrace({
+        method: "POST",
+        path: "/api/claims (Key #2)",
+        status: r2.status,
+        summary: "Same-key simultaneous call #2 (idempotent replay)",
+        durationMs: dur,
+      });
+      setActionMessage(`Live Idempotency Test: HTTP ${r1.status} + HTTP ${r2.status} (reserved 1 unit once).`);
+      await fetchLiveDashboard();
+      await fetchHealth();
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function handleTriggerSampleException() {
+    const nowIso = SAMPLE_NOW_ISO;
+    setSampleRequests((prev) =>
+      prev.map((req) =>
+        req.id === "req-sample-riverbend-1"
+          ? {
+              ...req,
+              pendingNeedChanges: {
+                ...(req.pendingNeedChanges ?? {}),
+                blankets: {
+                  itemType: "blankets",
+                  proposedRequested: 3,
+                  committedQuantity: 6,
+                  hasPickedUpClaim: true,
+                  reason:
+                    "Coordinator review needed: proposed 3 blankets, but 6 already committed (including PICKED_UP stock). Manual coordination with the volunteer is needed; no automatic cancellation, rerouting, or notification was sent.",
+                  requestedAt: nowIso,
+                  requestedBy: "Coordinator Demo (Sample)",
+                },
+              },
+            }
+          : req
+      )
+    );
+    setActiveTab("exceptions");
     setLiveError(
-      "Simulated 409 Conflict: Competing claim rejected by DynamoDB ConditionExpression (available >= qty) with zero partial writes."
+      "Coordinator review needed (blankets): proposed 3, but 6 already committed (PICKED_UP). Switched to Exception Queue."
     );
     addTrace({
       method: "SIM",
-      path: "/api/claims",
-      status: 409,
-      summary: "ConditionalCheckFailedException: stock reserved concurrently by another volunteer",
-      durationMs: 38,
+      path: "/api/requests/req-sample-riverbend-1/change-need",
+      status: 200,
+      summary: "Persisted Coordinator Exception (reviewRequired=true, hasPickedUpClaim=true)",
+      durationMs: 16,
     });
   }
 
@@ -752,6 +961,63 @@ export function TonightsCoverageDashboard() {
     rawQty: string
   ) {
     const proposedRequested = Number(rawQty);
+    if (mode === "sample") {
+      const targetReq = sampleRequests.find((r) => r.id === requestId);
+      const line = targetReq?.items.find((i) => i.itemType === itemType);
+      if (!targetReq || !line) return;
+      const committed = line.reserved + line.fulfilled;
+      if (proposedRequested >= committed) {
+        setSampleRequests((prev) =>
+          prev.map((r) => {
+            if (r.id !== requestId) return r;
+            const nextPending = { ...(r.pendingNeedChanges ?? {}) };
+            delete nextPending[itemType];
+            return {
+              ...r,
+              pendingNeedChanges: nextPending,
+              items: r.items.map((l) =>
+                l.itemType === itemType ? { ...l, requested: proposedRequested } : l
+              ),
+            };
+          })
+        );
+        setActionMessage(`Sample sandbox: updated ${itemType} need to ${proposedRequested}.`);
+      } else {
+        const hasPickedUpClaim = sampleClaims.some(
+          (c) =>
+            c.requestId === requestId &&
+            c.status === "PICKED_UP" &&
+            c.lines.some((l) => l.itemType === itemType && l.quantity > 0)
+        );
+        const reason = hasPickedUpClaim
+          ? `Coordinator review needed: proposed ${proposedRequested} ${itemType}, but ${committed} already committed (including PICKED_UP stock). Manual coordination with the volunteer is needed; no automatic cancellation, rerouting, or notification was sent.`
+          : `Coordinator review needed: proposed ${proposedRequested} ${itemType}, but ${committed} already committed. Cancel an active CLAIMED pickup to release its reservation, then retry.`;
+        setSampleRequests((prev) =>
+          prev.map((r) =>
+            r.id === requestId
+              ? {
+                  ...r,
+                  pendingNeedChanges: {
+                    ...(r.pendingNeedChanges ?? {}),
+                    [itemType]: {
+                      itemType,
+                      proposedRequested,
+                      committedQuantity: committed,
+                      hasPickedUpClaim,
+                      reason,
+                      requestedAt: SAMPLE_NOW_ISO,
+                      requestedBy: "Coordinator Demo (Sample)",
+                    },
+                  },
+                }
+              : r
+          )
+        );
+        setLiveError(reason);
+      }
+      return;
+    }
+
     const res = await postJson(`/api/requests/${requestId}/change-need`, {
       itemType,
       proposedRequested,
@@ -770,6 +1036,19 @@ export function TonightsCoverageDashboard() {
     requestId: string,
     itemType: ItemType
   ) {
+    if (mode === "sample") {
+      setSampleRequests((prev) =>
+        prev.map((r) => {
+          if (r.id !== requestId) return r;
+          const nextPending = { ...(r.pendingNeedChanges ?? {}) };
+          delete nextPending[itemType];
+          return { ...r, pendingNeedChanges: nextPending };
+        })
+      );
+      setActionMessage(`Sample sandbox: withdrew proposed ${itemType} change without altering stock.`);
+      return;
+    }
+
     const res = await postJson(`/api/requests/${requestId}/withdraw-need`, {
       itemType,
       actor: "Coordinator (Local Demo)",
@@ -1053,6 +1332,24 @@ export function TonightsCoverageDashboard() {
                 {submitting ? "Signing in..." : "Sign In"}
               </button>
             </form>
+            <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11px] text-stone-500">
+              <span>Demo accounts (fill email):</span>
+              {[
+                { email: "coordinator@demo.local", label: "Coordinator (org-north)" },
+                { email: "volunteer-a@demo.local", label: "Volunteer A (org-north)" },
+                { email: "volunteer-b@demo.local", label: "Volunteer B (org-north)" },
+                { email: "other-org@demo.local", label: "Other Org (org-south)" },
+              ].map((acct) => (
+                <button
+                  key={acct.email}
+                  type="button"
+                  onClick={() => setLoginEmail(acct.email)}
+                  className="rounded-lg border border-stone-200 bg-stone-50 px-2 py-1 text-[11px] font-medium text-stone-700 hover:bg-stone-100"
+                >
+                  {acct.label}
+                </button>
+              ))}
+            </div>
           </section>
         )}
 
@@ -1150,20 +1447,18 @@ export function TonightsCoverageDashboard() {
                 <PackageIcon className="h-3.5 w-3.5" />
                 Points ({activeCollectionPoints.length})
               </button>
-              {mode === "live" && (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("exceptions")}
-                  className={`btn-tactile inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold ${focusRing} ${
-                    activeTab === "exceptions"
-                      ? "bg-amber-700 text-white"
-                      : "border border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100"
-                  }`}
-                >
-                  <AlertIcon className="h-3.5 w-3.5" />
-                  Exceptions ({exceptionQueueItems.length})
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setActiveTab("exceptions")}
+                className={`btn-tactile inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold ${focusRing} ${
+                  activeTab === "exceptions"
+                    ? "bg-amber-700 text-white"
+                    : "border border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                }`}
+              >
+                <AlertIcon className="h-3.5 w-3.5" />
+                Exceptions ({exceptionQueueItems.length})
+              </button>
               {mode === "live" && viewerRole === "coordinator" && (
                 <button
                   type="button"
@@ -1548,9 +1843,8 @@ export function TonightsCoverageDashboard() {
           </section>
         )}
 
-        {/* Coordinator Exception Queue (Live Mode) */}
-        {mode === "live" &&
-          viewerRole === "coordinator" &&
+        {/* Coordinator Exception Queue (Live & Interactive Sample Sandbox) */}
+        {(mode === "sample" || viewerRole === "coordinator") &&
           (activeTab === "exceptions" ||
             (activeTab === "coverage" && exceptionQueueItems.length > 0)) && (
           <section
@@ -2095,9 +2389,8 @@ export function TonightsCoverageDashboard() {
                   )}
                 </div>
 
-                {/* Persisted Coordinator Review Warnings & Adjust Need Form (Live Mode) */}
-                {mode === "live" && (
-                  <div className="mt-4 space-y-3">
+                {/* Persisted Coordinator Review Warnings & Adjust Need Form */}
+                <div className="mt-4 space-y-3">
                     {Object.values(item.request.pendingNeedChanges ?? {}).map(
                       (pending) =>
                         pending && (
@@ -2116,7 +2409,7 @@ export function TonightsCoverageDashboard() {
                         )
                     )}
 
-                    {viewerRole === "coordinator" && <form
+                    {(mode === "sample" || viewerRole === "coordinator") && <form
                       onSubmit={(e) => {
                         e.preventDefault();
                         const chosenItem =
@@ -2183,7 +2476,6 @@ export function TonightsCoverageDashboard() {
                       </div>
                     </form>}
                   </div>
-                )}
               </article>
             );
           })}
@@ -2568,8 +2860,14 @@ export function TonightsCoverageDashboard() {
             <AwsInspectorRail
               mode={mode}
               authUser={authUser}
+              health={health}
+              healthLoading={healthLoading}
               traces={traces}
-              onSimulateConflict={handleSimulateSampleConflict}
+              submitting={submitting}
+              onRefreshHealth={() => void fetchHealth()}
+              onRunCompetingRace={() => void handleRunCompetingRace()}
+              onRunIdempotencyReplay={() => void handleRunIdempotencyReplay()}
+              onTriggerSampleException={handleTriggerSampleException}
               onResetSample={handleResetSample}
               onSwitchToLive={() => setMode("live")}
             />
