@@ -172,6 +172,15 @@ export function TonightsCoverageDashboard() {
     presignedUrl: string;
     expiresInSeconds: number;
   } | null>(null);
+  const [s3ArchiveHistory, setS3ArchiveHistory] = useState<
+    Array<{
+      key: string;
+      lastModified: string;
+      sizeBytes: number;
+      presignedUrl: string;
+      expiresInSeconds: number;
+    }>
+  >([]);
 
   // Coordinator form states (Live mode)
   const [cpName, setCpName] = useState("");
@@ -789,12 +798,35 @@ export function TonightsCoverageDashboard() {
     }
   }
 
+  const fetchS3ArchiveHistory = useCallback(async () => {
+    try {
+      const res = await fetch("/api/handoff/archive", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      setS3ArchiveHistory(data.items ?? []);
+    } catch {
+      // Non-blocking
+    }
+  }, []);
+
   async function handleArchiveToS3() {
     const res = await postJson("/api/handoff/archive", {});
     if (res?.presignedUrl) {
       setS3ArchiveResult(res);
       setActionMessage(
         `Archived shift handoff snapshot to private S3 (${res.bucket}). 60s presigned download link ready below.`
+      );
+      await Promise.all([fetchHealth(), fetchS3ArchiveHistory()]);
+    }
+  }
+
+  async function handleEscalateStale() {
+    const res = await postJson("/api/requests/escalate-stale", {});
+    if (res) {
+      setActionMessage(
+        res.escalatedCount > 0
+          ? `Escalated ${res.escalatedCount} stale request(s) (>18h) to Urgent in DynamoDB.`
+          : "No non-urgent stale requests (>18h) needed escalation."
       );
       await fetchHealth();
     }
@@ -2832,12 +2864,124 @@ export function TonightsCoverageDashboard() {
         {/* Live Accounting Invariant Audit & Protected Audit Log */}
         {activeTab === "audit" && (
           <section aria-label="Audit and invariants" className="space-y-6">
+            <div className="rounded-2xl border border-stone-200 bg-white p-5 text-xs shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-stone-900">
+                    Production Operations &amp; AWS Readiness
+                  </h3>
+                  <p className="mt-0.5 text-stone-500">
+                    Live infrastructure posture, offline CSV audit export, and stale-request escalation.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {mode === "live" && (
+                    <a
+                      href="/api/export/csv"
+                      download
+                      className={`btn-tactile rounded-xl border border-stone-300 bg-stone-50 px-3 py-1.5 text-xs font-semibold text-stone-800 hover:bg-stone-100 ${focusRing}`}
+                    >
+                      Export Operations CSV
+                    </a>
+                  )}
+                  {mode === "live" && viewerRole === "coordinator" && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => void handleEscalateStale()}
+                        className={`btn-tactile rounded-xl bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50 ${focusRing}`}
+                      >
+                        Escalate Stale (&gt;18h) to Urgent
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void fetchS3ArchiveHistory()}
+                        className={`btn-tactile rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-800 hover:bg-stone-50 ${focusRing}`}
+                      >
+                        Refresh S3 Archive History
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+              <div className="mt-4 grid gap-3 sm:grid-cols-4">
+                <div className="rounded-xl border border-stone-100 bg-stone-50 p-3">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-stone-500">
+                    DynamoDB + GSI1
+                  </p>
+                  <p className="mt-1 font-mono text-xs font-bold text-emerald-700">
+                    {health?.dynamodb.status ?? "CHECKING"} ({health?.dynamodb.gsi1Status ?? "ACTIVE"})
+                  </p>
+                </div>
+                <div className="rounded-xl border border-stone-100 bg-stone-50 p-3">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-stone-500">
+                    Cognito + CSRF
+                  </p>
+                  <p className="mt-1 font-mono text-xs font-bold text-emerald-700">
+                    {health?.cognito.configured ? "HttpOnly + X-CSRF" : "Local"}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-stone-100 bg-stone-50 p-3">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-stone-500">
+                    Private S3 Archive
+                  </p>
+                  <p className="mt-1 font-mono text-xs font-bold text-emerald-700">
+                    {health?.s3Archive?.configured ? "BlockPublicAccess ON" : "Not configured"}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-stone-100 bg-stone-50 p-3">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-stone-500">
+                    CloudWatch Metrics
+                  </p>
+                  <p className="mt-1 font-mono text-xs font-bold text-stone-900">
+                    {health?.cloudwatch?.namespace ?? "BlanketRun/Operations"}
+                  </p>
+                </div>
+              </div>
+            </div>
+
             <InvariantAuditPanel
               collectionPoints={activeCollectionPoints}
               inventory={activeInventory}
               shelters={activeShelters}
               requests={activeRequests}
             />
+            {mode === "live" && viewerRole === "coordinator" && s3ArchiveHistory.length > 0 && (
+              <div className="rounded-2xl border border-stone-200 bg-white p-5 text-xs shadow-xs">
+                <h3 className="text-sm font-bold text-stone-900">
+                  Private S3 Shift Handoff Archive History ({s3ArchiveHistory.length})
+                </h3>
+                <p className="mt-1 text-stone-500">
+                  AES-256 encrypted JSON snapshots scoped to your organization, accessible via short-lived 60s presigned URLs.
+                </p>
+                <div className="mt-3 divide-y divide-stone-100 rounded-xl border border-stone-200">
+                  {s3ArchiveHistory.map((item) => (
+                    <div
+                      key={item.key}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-mono text-[11px] font-semibold text-stone-800">
+                          {item.key}
+                        </p>
+                        <p className="text-[11px] text-stone-500">
+                          {new Date(item.lastModified).toLocaleString()} · {item.sizeBytes} bytes
+                        </p>
+                      </div>
+                      <a
+                        href={item.presignedUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                      >
+                        Download (60s URL)
+                      </a>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             {mode === "live" && health?.cloudwatch?.metricsLast3h && (
               <div className="rounded-2xl border border-stone-200 bg-white p-5 text-xs shadow-xs">
                 <h3 className="text-sm font-bold text-stone-900">

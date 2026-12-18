@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   GetObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
@@ -73,4 +74,63 @@ export async function archiveShiftHandoffToS3(params: {
   );
 
   return { bucket, key, presignedUrl, expiresInSeconds };
+}
+
+export interface ArchivedHandoffEntry {
+  key: string;
+  lastModified: string;
+  sizeBytes: number;
+  presignedUrl: string;
+  expiresInSeconds: number;
+}
+
+export async function listShiftHandoffsFromS3(params: {
+  orgId: string;
+  limit?: number;
+  expiresInSeconds?: number;
+}): Promise<{ bucket: string; items: ArchivedHandoffEntry[] }> {
+  const bucket = getArchiveBucketName();
+  const expiresInSeconds = params.expiresInSeconds ?? 60;
+  const limit = Math.min(Math.max(params.limit ?? 10, 1), 25);
+  const s3 = getS3Client();
+
+  const listed = await s3.send(
+    new ListObjectsV2Command({
+      Bucket: bucket,
+      Prefix: `handoffs/${params.orgId}/`,
+      MaxKeys: 100,
+    })
+  );
+
+  const sorted = (listed.Contents ?? [])
+    .filter((obj): obj is NonNullable<typeof obj> & { Key: string } =>
+      Boolean(obj.Key)
+    )
+    .sort((a, b) => {
+      const ta = a.LastModified ? a.LastModified.getTime() : 0;
+      const tb = b.LastModified ? b.LastModified.getTime() : 0;
+      return tb - ta;
+    })
+    .slice(0, limit);
+
+  const items: ArchivedHandoffEntry[] = await Promise.all(
+    sorted.map(async (obj) => {
+      const presignedUrl = await getSignedUrl(
+        s3,
+        new GetObjectCommand({ Bucket: bucket, Key: obj.Key }),
+        { expiresIn: expiresInSeconds }
+      );
+      return {
+        key: obj.Key,
+        lastModified: obj.LastModified
+          ? obj.LastModified.toISOString()
+          : new Date(0).toISOString(),
+        sizeBytes: obj.Size ?? 0,
+        presignedUrl,
+        expiresInSeconds,
+      };
+    })
+  );
+
+  return { bucket, items };
 }

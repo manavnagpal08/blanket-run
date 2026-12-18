@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { handleApiError } from "@/lib/api-helpers";
 import { requireAuth } from "@/lib/auth/session";
-import { archiveShiftHandoffToS3 } from "@/lib/aws/s3-archive";
+import {
+  archiveShiftHandoffToS3,
+  listShiftHandoffsFromS3,
+} from "@/lib/aws/s3-archive";
 import { emitOperationalMetric } from "@/lib/aws/telemetry";
 import { getTableName } from "@/lib/db/client";
 import { listLiveDashboardData } from "@/lib/db/repository";
@@ -10,6 +13,32 @@ import {
   assertInventoryInvariant,
   assertRequestLineInvariant,
 } from "@/lib/validation";
+
+export async function GET(request: Request) {
+  try {
+    const user = await requireAuth(request, { allowedRoles: ["coordinator"] });
+    const rl = checkRateLimit({
+      key: `read:${user.userId}`,
+      limit: 60,
+      windowMs: 60_000,
+    });
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: "Rate limit exceeded." },
+        { status: 429, headers: { "Retry-After": String(rl.retryAfterSeconds) } }
+      );
+    }
+
+    const result = await listShiftHandoffsFromS3({
+      orgId: user.orgId,
+      limit: 10,
+      expiresInSeconds: 60,
+    });
+    return NextResponse.json(result, { status: 200 });
+  } catch (err) {
+    return handleApiError(err);
+  }
+}
 
 export async function POST(request: Request) {
   try {

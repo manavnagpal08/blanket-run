@@ -179,6 +179,15 @@ export function AwsInspectorRail({
               </button>
             </>
           )}
+          {mode === "live" && (
+            <a
+              href="/api/export/csv"
+              download
+              className="btn-tactile block w-full rounded-xl border border-stone-700 bg-stone-800/70 px-3 py-1.5 text-center text-[11px] font-semibold text-stone-200 hover:bg-stone-700"
+            >
+              Export Operations CSV
+            </a>
+          )}
         </div>
       </div>
 
