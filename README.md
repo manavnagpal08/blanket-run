@@ -2,7 +2,7 @@
 
 **Local demo access:** Stop any previously running server and start `npm run dev`. Open `http://127.0.0.1:3000/login`. The coordinator uses `COGNITO_DEMO_PASSWORD`; `volunteer-demo` uses `COGNITO_VOLUNTEER_PASSWORD`, both in ignored `.env.local`. Never publish credentials. This is a single-organization demo; receipt operations are coordinator-only. Do not expose it publicly or use real personal data. See `SECURITY_IMPLEMENTATION.md`.
 
-**Partial receipts:** The coordinator can record quantities actually received and an optional discrepancy note. Entries are self-reported; items not received remain reserved, not automatically returned to stock. Repeat the same operation ID after an uncertain network result; legacy full-delivery actions are blocked after a partial receipt. The current app does not reconcile lost or returned stock.
+**Partial receipts:** The coordinator can record quantities received and an optional discrepancy note. Entries are self-reported; unreceived items remain reserved until a coordinator accounts for the remainder as returned or written off. Legacy full-delivery actions are blocked after a partial receipt.
 
 **Winter Hacks MVP** — A responsive volunteer coordination app for winter blanket and jacket distribution, built with Next.js, TypeScript, and AWS DynamoDB.
 
@@ -34,7 +34,7 @@ During winter, volunteer groups collect blankets and jackets at collection point
 
 ## AWS Architecture
 
-- **Frontend & API Routes:** Next.js 15 (App Router, TypeScript, Tailwind CSS) running locally.
+- **Frontend & API Routes:** Next.js (App Router, TypeScript, Tailwind CSS) running locally.
 - **Database:** AWS DynamoDB (`blanket-run` table, `PAY_PER_REQUEST`, single-table `PK` / `SK` key schema) accessed via AWS SDK v3 (`@aws-sdk/client-dynamodb`, `@aws-sdk/lib-dynamodb`) using the standard AWS credential chain on the server only.
 - **Entity Keys:**
   - `COLLECTION_POINT#<id>` / `METADATA` & `INVENTORY#<itemType>`
@@ -50,9 +50,9 @@ During winter, volunteer groups collect blankets and jackets at collection point
    aws login --remote
    ```
 2. Ensure the DynamoDB table `blanket-run` (`PK` String, `SK` String, `PAY_PER_REQUEST`) exists in your region (default `us-east-1`).
-3. Copy `.env.example` to `.env.local`:
+3. If `.env.local` does not already exist, copy `.env.example` to `.env.local` and configure the Cognito and local session values. Do not overwrite an existing file containing your demo credentials:
    ```powershell
-   Copy-Item .env.example .env.local
+   if (-not (Test-Path .env.local)) { Copy-Item .env.example .env.local }
    ```
 4. Install dependencies and start the local server:
    ```powershell
@@ -73,7 +73,7 @@ npm run build
 
 ## Limitations & Unimplemented Features
 
-- **Multi-user authorization:** Cognito coordinator and volunteer sessions and owner-bound claims are implemented for a single organization. Organization isolation, distributed rate limiting and immediate session revocation are not implemented. Keep this app local; legacy unowned claims are unavailable to volunteers.
+- **Multi-user authorization:** Cognito coordinator and volunteer sessions and owner-bound claims are implemented for a single organization. Logout revokes the stored session; expired session records require cleanup. Organization isolation and distributed rate limiting are not implemented. Keep this app local; legacy unowned claims are unavailable to volunteers.
 - **Notifications, Maps, Route Optimization, AI:** Out of scope for MVP. No automated notifications are sent to volunteers.
 
 ## Planning & Submission Documents

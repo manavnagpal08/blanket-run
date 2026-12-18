@@ -102,18 +102,19 @@ export const proposeRequestChangeSchema = z.object({
 
 export function assertInventoryInvariant(record: InventoryRecord): void {
   const { available, reserved, delivered, totalReceived } = record;
+  const writtenOff = record.writtenOff ?? 0;
   if (
     !Number.isInteger(available) ||
     !Number.isInteger(reserved) ||
     !Number.isInteger(delivered) ||
-    !Number.isInteger(totalReceived)
+    !Number.isInteger(totalReceived) || !Number.isInteger(writtenOff)
   ) {
     throw new Error("Inventory quantities must be integers.");
   }
-  if (available < 0 || reserved < 0 || delivered < 0 || totalReceived < 0) {
+  if (available < 0 || reserved < 0 || delivered < 0 || totalReceived < 0 || writtenOff < 0) {
     throw new Error("Inventory quantities cannot be negative.");
   }
-  if (available + reserved + delivered !== totalReceived) {
+  if (available + reserved + delivered + writtenOff !== totalReceived) {
     throw new Error(
       `Inventory invariant violated: ${available} + ${reserved} + ${delivered} !== ${totalReceived}`
     );

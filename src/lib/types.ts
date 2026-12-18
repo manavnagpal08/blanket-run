@@ -9,6 +9,7 @@ export const CLAIM_STATUSES = [
   "PICKED_UP",
   "DELIVERED",
   "CANCELLED",
+  "RECONCILED",
 ] as const;
 export type ClaimStatus = (typeof CLAIM_STATUSES)[number];
 
@@ -24,6 +25,7 @@ export interface InventoryRecord {
   collectionPointId: string;
   itemType: ItemType;
   totalReceived: number;
+  writtenOff?: number;
   available: number;
   reserved: number;
   delivered: number;
@@ -83,6 +85,7 @@ export interface ClaimStatusEvent {
 }
 
 export interface Claim {
+  reconciliation?: { at: string; actor: string; lines: Array<{ itemType: ItemType; returned: number; lost: number }> };
   ownerSub?: string;
   receivedQuantities?: Partial<Record<ItemType, number>>;
   receiptHistory?: Array<{ at: string; actor: string; lines: ClaimLine[]; discrepancy: string; operationId: string; selfReported: boolean }>;

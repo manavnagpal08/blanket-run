@@ -1476,11 +1476,25 @@ export function TonightsCoverageDashboard() {
                       )}
                       {claim.receivedQuantities && <p className="mt-1 text-stone-700">Self-reported received: {Object.entries(claim.receivedQuantities).map(([item, quantity]) => `${quantity} ${item}`).join(" · ")}. Remaining quantities stay reserved.</p>}
                       {claim.receiptHistory?.map(receipt => <p key={receipt.operationId} className="mt-1 text-stone-700">{new Date(receipt.at).toLocaleString()}: self-reported {receipt.lines.filter(line => line.quantity > 0).map(line => `${line.quantity} ${line.itemType}`).join(", ")}{receipt.discrepancy ? ` — ${receipt.discrepancy}` : ""}</p>)}
+                      {claim.reconciliation && <p className="mt-1 text-stone-700">Reconciled {new Date(claim.reconciliation.at).toLocaleString()}: {claim.reconciliation.lines.map(line => `${line.itemType}: ${line.returned} returned, ${line.lost} written off`).join(" · ")}</p>}
                       {viewerRole === "coordinator" && claim.status === "PICKED_UP" && <form className="mt-3 grid gap-2" onSubmit={(event) => void handlePartialReceipt(event, claim)}>
                         <p className="font-semibold">Record partial receipt (self-reported)</p>
                         {claim.lines.map(line => <label key={line.itemType}>Received {line.itemType} (remaining {line.quantity - (claim.receivedQuantities?.[line.itemType] ?? 0)}) <input className="ml-2 w-20 rounded border p-1" type="number" name={line.itemType} min={0} max={line.quantity - (claim.receivedQuantities?.[line.itemType] ?? 0)} defaultValue={0} /></label>)}
                         <label>Discrepancy note <input className="ml-2 rounded border p-1" name="discrepancy" maxLength={300} placeholder="Optional" /></label>
                         <button disabled={submitting} className="rounded border px-2 py-1" type="submit">Save receipt</button>
+                      </form>}
+                      {viewerRole === "coordinator" && claim.status === "PICKED_UP" && <form className="mt-3 grid gap-2" onSubmit={async event => {
+                        event.preventDefault();
+                        const form = new FormData(event.currentTarget);
+                        const lines = claim.lines.map(line => ({ itemType: line.itemType, returned: Number(form.get(`${line.itemType}-returned`) || 0), lost: Number(form.get(`${line.itemType}-lost`) || 0) }));
+                        const key = JSON.stringify({ reconcile: claim.id, lines });
+                        const operationId = receiptOperationIds.current[key] ?? crypto.randomUUID();
+                        receiptOperationIds.current[key] = operationId;
+                        if (await postJson(`/api/claims/${claim.id}/reconcile`, { operationId, lines })) { delete receiptOperationIds.current[key]; setActionMessage("Remaining supplies reconciled. Returned stock is available; lost stock is written off."); }
+                      }}>
+                        <p className="font-semibold">Reconcile all remaining supplies</p>
+                        {claim.lines.map(line => <div key={line.itemType}>{line.itemType}: {line.quantity - (claim.receivedQuantities?.[line.itemType] ?? 0)} remaining <label>Returned <input className="w-16 rounded border p-1" type="number" min={0} name={`${line.itemType}-returned`} defaultValue={0} /></label> <label>Lost <input className="w-16 rounded border p-1" type="number" min={0} name={`${line.itemType}-lost`} defaultValue={0} /></label></div>)}
+                        <button disabled={submitting} className="rounded border px-2 py-1" type="submit">Confirm reconciliation</button>
                       </form>}
                       {affectedPending.length > 0 &&
                         (claim.status === "CLAIMED" ||

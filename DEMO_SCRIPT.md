@@ -29,5 +29,6 @@
   - **Point out honestly:** Because the claim is `PICKED_UP`, the app **does not** auto-cancel, reroute, send any notification, or mark the issue resolved—the coordinator must contact the volunteer manually (or explicitly click **Withdraw Proposal** if the shelter keeps the original `10`).
 
 ## 2:15 – 2:45 | Real AWS Verification & Honest Limitations
-- **Show:** Briefly show the `blanket-run` DynamoDB table in `us-east-1` (or `npm test` output) confirming `TransactWriteItems` and conditional writes.
+- **Show:** Briefly show the `blanket-run` DynamoDB table in `us-east-1` and the transaction code or the real concurrency test. Explain which evidence is being shown.
+- **Optional if time permits:** On a separate prepared pickup, record a partial self-reported receipt and show how the coordinator accounts for the remainder as returned or written off. Do not imply that the receipt independently verifies delivery.
 - **Close:** State clearly that this is a local single-organization demo; organization isolation and production-grade security are not implemented.

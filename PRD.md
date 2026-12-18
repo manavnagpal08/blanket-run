@@ -40,7 +40,7 @@ This combination of transparent prioritization, stale information warnings and s
 
 ## Accounting rules
 
-- Inventory: `totalReceived = available + reserved + delivered`. Claim moves available to reserved; cancellation reverses that; delivery moves reserved to delivered.
+- Inventory: `totalReceived = available + reserved + delivered + writtenOff`. Claim moves available to reserved; cancellation reverses that; delivery moves reserved to delivered. Coordinator reconciliation moves returned items from reserved to available and lost items from reserved to writtenOff.
 - Shelter request: `outstanding = requested - reserved - fulfilled`. Claim increases reserved; cancellation decreases it; delivery moves reserved to fulfilled. No quantity can be negative and `reserved + fulfilled` cannot exceed `requested`.
 - All lines in a claim use positive integer quantities. Transactions check every affected record and either succeed together or fail together. Keep claim line counts within DynamoDB transaction limits.
 

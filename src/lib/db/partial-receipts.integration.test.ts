@@ -4,6 +4,7 @@ import { expect, it } from "vitest";
 import { getDynamoDocClient, getTableName } from "./client";
 import { addInventoryStock, createAtomicClaim, createCollectionPoint, createShelter, createShelterRequest, transitionClaimStatus } from "./repository";
 import { recordPartialReceipt } from "./partial-receipts";
+import { reconcileClaim } from "./reconcile";
 
 it("persists partial receipts without double counting using DynamoDB", async () => {
   const table = getTableName(), doc = getDynamoDocClient(), keys: Array<{PK:string; SK:string}> = [];
@@ -34,4 +35,30 @@ it("persists partial receipts without double counting using DynamoDB", async () 
   } finally {
     for (const key of keys) await doc.send(new DeleteCommand({ TableName: table, Key: key }));
   }
+}, 120000);
+
+it("reconciles returned and lost items after a partial delivery", async () => {
+  const table = getTableName(), doc = getDynamoDocClient(), keys: Array<{PK:string; SK:string}> = [];
+  const track = (PK: string, SK: string) => keys.push({ PK, SK });
+  const idem = randomUUID(), receiptId = randomUUID(), op = randomUUID();
+  try {
+    const cp = await createCollectionPoint({name:"Reconcile test",areaLabel:"Test"}, table); track(`COLLECTION_POINT#${cp.id}`,"METADATA");
+    await addInventoryStock({collectionPointId:cp.id,itemType:"blankets",quantityDelta:20},table); track(`COLLECTION_POINT#${cp.id}`,"INVENTORY#blankets");
+    const sh = await createShelter({name:"Test shelter",areaLabel:"Test"},table); track(`SHELTER#${sh.id}`,"METADATA");
+    const req = await createShelterRequest({shelterId:sh.id,priority:"normal",neededBy:"2026-12-20T12:00:00Z",timezone:"Asia/Kolkata",items:[{itemType:"blankets",requested:20}]},table); track(`REQUEST#${req.id}`,"METADATA"); track(`REQUEST#${req.id}`,"ITEM#blankets");
+    const created = await createAtomicClaim({collectionPointId:cp.id,shelterId:sh.id,requestId:req.id,volunteerLabel:"Test",idempotencyKey:idem,lines:[{itemType:"blankets",quantity:20}]},table); track(`CLAIM#${created.claim.id}`,"METADATA"); track(`IDEMPOTENCY#${idem}`,"METADATA");
+    await transitionClaimStatus({claimId:created.claim.id,targetStatus:"PICKED_UP",actor:"Test"},table);
+    track(`RECEIPT_OPERATION#${receiptId}`,"METADATA");
+    await recordPartialReceipt({claimId:created.claim.id,operationId:receiptId,actor:"Test",lines:[{itemType:"blankets",quantity:15}]},table);
+    track(`RECONCILE#${op}`,"METADATA");
+    const input = {claimId:created.claim.id,operationId:op,actor:"Test",lines:[{itemType:"blankets" as const,returned:3,lost:2}]};
+    const concurrent = await Promise.allSettled([reconcileClaim(input,table), reconcileClaim(input,table)]);
+    expect(concurrent.some(result => result.status === "fulfilled" && !result.value.replay)).toBe(true);
+    expect(await reconcileClaim(input,table)).toMatchObject({replay:true});
+    const inventory = (await doc.send(new GetCommand({TableName:table,Key:{PK:`COLLECTION_POINT#${cp.id}`,SK:"INVENTORY#blankets"},ConsistentRead:true}))).Item;
+    expect(inventory).toMatchObject({available:3,reserved:0,delivered:15,writtenOff:2,totalReceived:20});
+    const demand = (await doc.send(new GetCommand({TableName:table,Key:{PK:`REQUEST#${req.id}`,SK:"ITEM#blankets"},ConsistentRead:true}))).Item;
+    expect(demand).toMatchObject({reserved:0,fulfilled:15,outstanding:5});
+    await expect(recordPartialReceipt({claimId:created.claim.id,operationId:randomUUID(),actor:"Test",lines:[{itemType:"blankets",quantity:1}]},table)).rejects.toThrow("picked up");
+  } finally { for (const key of keys) await doc.send(new DeleteCommand({TableName:table,Key:key})); }
 }, 120000);

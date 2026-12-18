@@ -8,6 +8,13 @@ import { resolveExistingIdempotentClaim } from "@/lib/db/repository";
 import { createRequestSchema, proposeRequestChangeSchema } from "@/lib/validation";
 
 describe("Phase 2, 3 & Changed-Need API validation + idempotency retry", () => {
+  it("rejects an otherwise valid stock update without coordinator identity", async () => {
+    const req = new Request("http://localhost/api/inventory", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ collectionPointId: "cp-1", itemType: "blankets", quantityDelta: 1 }),
+    });
+    expect((await postInventory(req)).status).toBe(403);
+  });
   it("rejects unsupported time zones before saving a request", () => {
     const request = {
       shelterId: "shelter-1", priority: "normal", neededBy: "2026-12-20T12:00:00Z",
@@ -116,7 +123,7 @@ describe("Phase 2, 3 & Changed-Need API validation + idempotency retry", () => {
   });
   it("rejects duplicate item types and invalid quantities on POST /api/claims with 400", async () => {
     process.env.LOCAL_DEMO_PASSWORD = "test-only-password-at-least-24-characters";
-    const payload = Buffer.from(JSON.stringify({sub:"test",role:"coordinator",exp:Math.floor(Date.now()/1000)+60})).toString("base64url");
+    const payload = Buffer.from(JSON.stringify({sid:"validation-test-session",sub:"test",role:"coordinator",exp:Math.floor(Date.now()/1000)+60})).toString("base64url");
     const cookie = `blanket_session=${payload}.${createHmac("sha256", process.env.LOCAL_DEMO_PASSWORD).update(payload).digest("base64url")}`;
     const dupReq = new Request("http://localhost/api/claims", {
       method: "POST",

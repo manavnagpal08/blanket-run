@@ -11,7 +11,7 @@ describe("volunteer claim ownership", () => {
   beforeEach(() => {
     const secret = "test-password-longer-than-24-characters";
     process.env.LOCAL_DEMO_PASSWORD = secret;
-    const p = Buffer.from(JSON.stringify({ sub:"vol-1", role:"volunteer", exp:Math.floor(Date.now()/1000)+100 })).toString("base64url");
+    const p = Buffer.from(JSON.stringify({ sub:"vol-1", role:"volunteer", sid:"session-1", exp:Math.floor(Date.now()/1000)+100 })).toString("base64url");
     cookie = `blanket_session=${p}.${createHmac("sha256", secret).update(p).digest("base64url")}`;
     vi.clearAllMocks();
   });

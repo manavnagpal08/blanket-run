@@ -75,6 +75,7 @@ export async function listLiveDashboardData(tableName = getTableName()): Promise
         collectionPointId: item.collectionPointId as string,
         itemType: item.itemType as ItemType,
         totalReceived: item.totalReceived as number,
+        writtenOff: (item.writtenOff as number | undefined) ?? 0,
         available: item.available as number,
         reserved: item.reserved as number,
         delivered: item.delivered as number,
@@ -123,6 +124,7 @@ export async function listLiveDashboardData(tableName = getTableName()): Promise
         requestId: item.requestId as string,
         volunteerLabel: item.volunteerLabel as string,
         ownerSub: item.ownerSub as string | undefined,
+        reconciliation: item.reconciliation as Claim["reconciliation"],
         receivedQuantities: item.receivedQuantities as Claim["receivedQuantities"],
         receiptHistory: item.receiptHistory as Claim["receiptHistory"],
         receipt: item.receipt as Claim["receipt"],
@@ -267,6 +269,7 @@ export async function addInventoryStock(
     collectionPointId: attrs.collectionPointId as string,
     itemType: attrs.itemType as ItemType,
     totalReceived: attrs.totalReceived as number,
+    writtenOff: (attrs.writtenOff as number | undefined) ?? 0,
     available: attrs.available as number,
     reserved: attrs.reserved as number,
     delivered: attrs.delivered as number,
@@ -514,6 +517,7 @@ function toClaimModel(item: Record<string, unknown>): Claim {
     requestId: item.requestId as string,
     volunteerLabel: item.volunteerLabel as string,
     ownerSub: item.ownerSub as string | undefined,
+    reconciliation: item.reconciliation as Claim["reconciliation"],
     receivedQuantities: item.receivedQuantities as Claim["receivedQuantities"],
     receiptHistory: item.receiptHistory as Claim["receiptHistory"],
     receipt: item.receipt as Claim["receipt"],
@@ -806,6 +810,7 @@ export async function transitionClaimStatus(
     PICKED_UP: ["DELIVERED"],
     DELIVERED: [],
     CANCELLED: [],
+    RECONCILED: [],
   };
 
   if (!allowed[current.status].includes(input.targetStatus)) {
