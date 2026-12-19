@@ -11,7 +11,6 @@ import { coverageCsv } from "@/lib/coverage-export";
 import { buildHandoff } from "@/lib/handoff";
 import { isSnapshotRecent } from "@/lib/snapshot";
 import { claimAttemptSlot, getClaimAttemptId } from "@/lib/claim-attempt";
-import { toLocalDateTimeInput } from "@/lib/datetime";
 import { deliveryStatusLabel } from "@/lib/delivery-labels";
 import {
   SAMPLE_CLAIMS,
@@ -29,7 +28,6 @@ import type {
   InventoryRecord,
   ItemType,
   PendingNeedChange,
-  RequestPriority,
   Shelter,
   ShelterRequest,
 } from "@/lib/types";
@@ -45,6 +43,9 @@ import { InvariantAuditPanel } from "./InvariantAuditPanel";
 import { ShiftPlanner } from "./ShiftPlanner";
 import { WorkspaceHeader } from "./WorkspaceHeader";
 import { CoverageSummary } from "./CoverageSummary";
+import { ManageWorkspace } from "./ManageWorkspace";
+import { CollectionPoints } from "./CollectionPoints";
+import { PracticeDeliveries } from "./PracticeDeliveries";
 import { sectionFromPath, workspacePath } from "@/lib/workspace-navigation";
 import { type NavTab, SidebarNav } from "./SidebarNav";
 
@@ -172,9 +173,6 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
   const [needAdjustQtyByReq, setNeedAdjustQtyByReq] = useState<
     Record<string, string>
   >({});
-  const [invConditionNote, setInvConditionNote] = useState("");
-  const [writeOffQty, setWriteOffQty] = useState("1");
-  const [writeOffReason, setWriteOffReason] = useState("");
   const [customClaimQty, setCustomClaimQty] = useState<
     Record<string, Partial<Record<ItemType, string>>>
   >({});
@@ -197,24 +195,6 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
     }>
   >([]);
 
-  // Coordinator form states (Live mode)
-  const [cpName, setCpName] = useState("");
-  const [cpArea, setCpArea] = useState("");
-  const [invCpId, setInvCpId] = useState("");
-  const [invItem, setInvItem] = useState<ItemType>("blankets");
-  const [invQty, setInvQty] = useState("10");
-
-  const [shelterName, setShelterName] = useState("");
-  const [shelterArea, setShelterArea] = useState("");
-
-  const [reqShelterId, setReqShelterId] = useState("");
-  const [reqPriority, setReqPriority] = useState<RequestPriority>("urgent");
-  const [reqNeededBy, setReqNeededBy] = useState(() => {
-    const d = new Date(Date.now() + 4 * 60 * 60 * 1000);
-    return toLocalDateTimeInput(d);
-  });
-  const [reqBlankets, setReqBlankets] = useState("20");
-  const [reqJackets, setReqJackets] = useState("10");
   const [submitting, setSubmitting] = useState(false);
 
   const fetchLiveDashboard = useCallback(async () => {
@@ -281,12 +261,6 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
       setLastSyncedAt(syncedAt);
       setClockNow(syncedAt.getTime());
 
-      if (data.collectionPoints?.length && !invCpId) {
-        setInvCpId(data.collectionPoints[0].id);
-      }
-      if (data.shelters?.length && !reqShelterId) {
-        setReqShelterId(data.shelters[0].id);
-      }
     } catch (err) {
       setLiveError(
         err instanceof Error ? err.message : "Failed to load DynamoDB data"
@@ -294,7 +268,7 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
     } finally {
       setLiveLoading(false);
     }
-  }, [invCpId, reqShelterId]);
+  }, [addTrace]);
 
   useEffect(() => {
     let active = true;
@@ -480,93 +454,6 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
       return null;
     } finally {
       setSubmitting(false);
-    }
-  }
-
-  async function handleCreateCollectionPoint(e: React.FormEvent) {
-    e.preventDefault();
-    const res = await postJson("/api/collection-points", {
-      name: cpName,
-      areaLabel: cpArea,
-    });
-    if (res?.collectionPoint) {
-      setCpName("");
-      setCpArea("");
-      setInvCpId(res.collectionPoint.id);
-      setActionMessage(
-        `Added collection point "${res.collectionPoint.name}".`
-      );
-    }
-  }
-
-  async function handleAddInventory(e: React.FormEvent) {
-    e.preventDefault();
-    const qty = Number(invQty);
-    const res = await postJson("/api/inventory", {
-      collectionPointId: invCpId,
-      itemType: invItem,
-      quantityDelta: qty,
-      ...(invConditionNote.trim() ? { conditionNote: invConditionNote.trim() } : {}),
-    });
-    if (res?.inventory) {
-      setInvConditionNote("");
-      setActionMessage(
-        `Added ${qty} ${invItem}. ${res.inventory.available} are now available.`
-      );
-    }
-  }
-
-  async function handleWriteOffStock(e: React.FormEvent) {
-    e.preventDefault();
-    const quantity = Number(writeOffQty);
-    const res = await postJson("/api/inventory/write-off", {
-      collectionPointId: invCpId,
-      itemType: invItem,
-      quantity,
-      reason: writeOffReason,
-    });
-    if (res?.inventory) {
-      setWriteOffReason("");
-      setActionMessage(
-        `Wrote off ${quantity} ${invItem} (${res.inventory.available} available remaining).`
-      );
-    }
-  }
-
-  async function handleCreateShelter(e: React.FormEvent) {
-    e.preventDefault();
-    const res = await postJson("/api/shelters", {
-      name: shelterName,
-      areaLabel: shelterArea,
-    });
-    if (res?.shelter) {
-      setShelterName("");
-      setShelterArea("");
-      setReqShelterId(res.shelter.id);
-      setActionMessage(`Added shelter "${res.shelter.name}".`);
-    }
-  }
-
-  async function handleCreateRequest(e: React.FormEvent) {
-    e.preventDefault();
-    const items: Array<{ itemType: ItemType; requested: number }> = [];
-    const bQty = Number(reqBlankets);
-    const jQty = Number(reqJackets);
-    if (bQty > 0) items.push({ itemType: "blankets", requested: bQty });
-    if (jQty > 0) items.push({ itemType: "jackets", requested: jQty });
-
-    const isoNeededBy = new Date(reqNeededBy).toISOString();
-    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-
-    const res = await postJson("/api/requests", {
-      shelterId: reqShelterId,
-      priority: reqPriority,
-      neededBy: isoNeededBy,
-      timezone: tz,
-      items,
-    });
-    if (res?.request) {
-      setActionMessage("Shelter request added.");
     }
   }
 
@@ -1520,330 +1407,12 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
 
         {activeTab === "coverage" && <CoverageSummary blankets={stockSummary.blankets} jackets={stockSummary.jackets} outstanding={demandSummary.outstanding} reserved={demandSummary.reserved} delivered={demandSummary.fulfilled} requestCount={rankedItems.length} />}
 
-        {/* Collection Points & Stock Levels */}
-        {activeTab === "points" && activeCollectionPoints.length > 0 && (
-          <section aria-label="Collection points inventory" className="mb-8">
-            <div className="flex items-baseline justify-between gap-2">
-              <h2 className="text-sm font-bold uppercase tracking-wider text-stone-600">
-                Collection Points ({activeCollectionPoints.length})
-              </h2>
-              <span className="text-xs text-stone-500">
-                Live stock per point
-              </span>
-            </div>
-            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {activeCollectionPoints.map((cp) => {
-                const cpInv = activeInventory.filter(
-                  (i) => i.collectionPointId === cp.id
-                );
-                const blankets = cpInv.find((i) => i.itemType === "blankets");
-                const jackets = cpInv.find((i) => i.itemType === "jackets");
-                return (
-                  <div
-                    key={cp.id}
-                    className="dashboard-card rounded-2xl border border-stone-200/90 bg-white p-4 text-xs shadow-xs"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <p className="text-sm font-bold text-stone-900">
-                          {cp.name}
-                        </p>
-                        <p className="text-stone-500">{cp.areaLabel}</p>
-                      </div>
-                      <span className="tabular-nums rounded-full bg-emerald-50 px-2.5 py-0.5 font-semibold text-emerald-900">
-                        {(blankets?.available ?? 0) + (jackets?.available ?? 0)} avail
-                      </span>
-                    </div>
-                    <div className="tabular-nums mt-3 grid grid-cols-2 gap-2 text-[11px]">
-                      <div className="rounded-lg bg-stone-50 px-2.5 py-1.5">
-                        <span className="font-semibold text-stone-800">Blankets:</span>{" "}
-                        {blankets?.available ?? 0} avail · {blankets?.reserved ?? 0} res ·{" "}
-                        {blankets?.delivered ?? 0} del
-                        {blankets?.conditionNote && (
-                          <p className="mt-0.5 text-stone-500">{blankets.conditionNote}</p>
-                        )}
-                      </div>
-                      <div className="rounded-lg bg-stone-50 px-2.5 py-1.5">
-                        <span className="font-semibold text-stone-800">Jackets:</span>{" "}
-                        {jackets?.available ?? 0} avail · {jackets?.reserved ?? 0} res ·{" "}
-                        {jackets?.delivered ?? 0} del
-                        {jackets?.conditionNote && (
-                          <p className="mt-0.5 text-stone-500">{jackets.conditionNote}</p>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        )}
+        {activeTab === "points" && <CollectionPoints points={activeCollectionPoints} inventory={activeInventory} canAdd={mode === "live" && viewerRole === "coordinator"} onAdd={() => navigateTo("manage")} />}
 
-        {/* Collapsible Live Coordinator Forms (or dedicated Setup tab) */}
-        {mode === "live" &&
-          viewerRole === "coordinator" &&
-          activeTab === "manage" && (
-          <section
-            aria-label="Manage live inventory and requests"
-            className="mb-8 grid grid-cols-1 gap-4 md:grid-cols-2"
-          >
-            {/* Collection Point + Inventory */}
-            <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
-              <h2 className="text-sm font-bold text-stone-900">
-                Collection points and supplies
-              </h2>
-              <form
-                onSubmit={handleCreateCollectionPoint}
-                className="mt-3 flex flex-col gap-2.5"
-              >
-                <p className="text-sm font-semibold text-stone-800">Add a collection point</p>
-                <p className="text-xs text-stone-600">A collection point is where volunteers pick up donated items.</p>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <input
-                    type="text"
-                    required
-                    aria-label="Collection point name"
-                    placeholder="Collection point name"
-                    value={cpName}
-                    onChange={(e) => setCpName(e.target.value)}
-                    className={`rounded-xl border border-stone-300 px-3 py-2 text-xs ${focusRing}`}
-                  />
-                  <input
-                    type="text"
-                    required
-                    aria-label="Collection point area"
-                    placeholder="Area label (no street address)"
-                    value={cpArea}
-                    onChange={(e) => setCpArea(e.target.value)}
-                    className={`rounded-xl border border-stone-300 px-3 py-2 text-xs ${focusRing}`}
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className={`btn-tactile self-start rounded-xl bg-stone-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-stone-800 disabled:opacity-50 ${focusRing}`}
-                >
-                  Add Collection Point
-                </button>
-              </form>
-
-              <form
-                onSubmit={handleAddInventory}
-                className="mt-4 flex flex-col gap-2.5 border-t border-stone-100 pt-4"
-              >
-                <p className="text-sm font-semibold text-stone-800">Add donated supplies</p>
-                <p className="text-xs text-stone-600">Choose a collection point, item, and quantity.</p>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                  <select
-                    aria-label="Select collection point"
-                    required
-                    value={invCpId}
-                    onChange={(e) => setInvCpId(e.target.value)}
-                    className={`rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-xs ${focusRing}`}
-                  >
-                    <option value="" disabled>
-                      Select point...
-                    </option>
-                    {livePoints.map((cp) => (
-                      <option key={cp.id} value={cp.id}>
-                        {cp.name}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    aria-label="Item type"
-                    value={invItem}
-                    onChange={(e) => setInvItem(e.target.value as ItemType)}
-                    className={`rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-xs ${focusRing}`}
-                  >
-                    <option value="blankets">Blankets</option>
-                    <option value="jackets">Jackets</option>
-                  </select>
-                  <input
-                    type="number"
-                    min={1}
-                    step={1}
-                    required
-                    aria-label="Quantity to add"
-                    value={invQty}
-                    onChange={(e) => setInvQty(e.target.value)}
-                    className={`tabular-nums rounded-xl border border-stone-300 px-2.5 py-2 text-xs ${focusRing}`}
-                  />
-                </div>
-                <input
-                  type="text"
-                  maxLength={120}
-                  aria-label="Condition note (optional)"
-                  placeholder="Condition note (optional, e.g. heavy wool, clean)"
-                  value={invConditionNote}
-                  onChange={(e) => setInvConditionNote(e.target.value)}
-                  className={`rounded-xl border border-stone-300 px-3 py-2 text-xs ${focusRing}`}
-                />
-                <button
-                  type="submit"
-                  disabled={submitting || livePoints.length === 0}
-                  className={`btn-tactile self-start rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-2 text-xs font-semibold text-stone-900 hover:bg-stone-100 disabled:opacity-50 ${focusRing}`}
-                >
-                  Add Stock
-                </button>
-              </form>
-
-              <form
-                onSubmit={handleWriteOffStock}
-                className="mt-4 flex flex-col gap-2 border-t border-stone-100 pt-4"
-              >
-                <p className="text-xs font-semibold text-stone-700">
-                  Remove damaged supplies
-                </p>
-                <p className="text-xs text-stone-600">Uses the collection point and item selected above.</p>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                  <input
-                    type="number"
-                    min={1}
-                    step={1}
-                    required
-                    aria-label="Write-off quantity"
-                    value={writeOffQty}
-                    onChange={(e) => setWriteOffQty(e.target.value)}
-                    className={`tabular-nums rounded-xl border border-stone-300 px-2.5 py-2 text-xs ${focusRing}`}
-                  />
-                  <input
-                    type="text"
-                    required
-                    minLength={3}
-                    maxLength={160}
-                    aria-label="Write-off reason"
-                    placeholder="Reason (e.g. water damaged)"
-                    value={writeOffReason}
-                    onChange={(e) => setWriteOffReason(e.target.value)}
-                    className={`sm:col-span-2 rounded-xl border border-stone-300 px-3 py-2 text-xs ${focusRing}`}
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={submitting || livePoints.length === 0}
-                  className={`btn-tactile self-start rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50 ${focusRing}`}
-                >
-                  Record damaged supplies
-                </button>
-              </form>
-            </div>
-
-            {/* Shelter + Request */}
-            <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
-              <h2 className="text-sm font-bold text-stone-900">
-                Shelters and requests
-              </h2>
-              <form
-                onSubmit={handleCreateShelter}
-                className="mt-3 flex flex-col gap-2.5"
-              >
-                <p className="text-sm font-semibold text-stone-800">Add a shelter</p>
-                <p className="text-xs text-stone-600">Add the shelter before creating its request.</p>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <input
-                    type="text"
-                    required
-                    aria-label="Shelter name"
-                    placeholder="Shelter name"
-                    value={shelterName}
-                    onChange={(e) => setShelterName(e.target.value)}
-                    className={`rounded-xl border border-stone-300 px-3 py-2 text-xs ${focusRing}`}
-                  />
-                  <input
-                    type="text"
-                    required
-                    aria-label="Shelter area"
-                    placeholder="Area label (no street address)"
-                    value={shelterArea}
-                    onChange={(e) => setShelterArea(e.target.value)}
-                    className={`rounded-xl border border-stone-300 px-3 py-2 text-xs ${focusRing}`}
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className={`btn-tactile self-start rounded-xl bg-stone-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-stone-800 disabled:opacity-50 ${focusRing}`}
-                >
-                  Add Shelter
-                </button>
-              </form>
-
-              <form
-                onSubmit={handleCreateRequest}
-                className="mt-4 flex flex-col gap-2.5 border-t border-stone-100 pt-4"
-              >
-                <p className="text-sm font-semibold text-stone-800">Create a request</p>
-                <p className="text-xs text-stone-600">Tell volunteers what is needed and when.</p>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <select
-                    aria-label="Select shelter"
-                    required
-                    value={reqShelterId}
-                    onChange={(e) => setReqShelterId(e.target.value)}
-                    className={`rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-xs ${focusRing}`}
-                  >
-                    <option value="" disabled>
-                      Select shelter...
-                    </option>
-                    {liveShelters.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    aria-label="Priority"
-                    value={reqPriority}
-                    onChange={(e) =>
-                      setReqPriority(e.target.value as RequestPriority)
-                    }
-                    className={`rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-xs ${focusRing}`}
-                  >
-                    <option value="urgent">Urgent</option>
-                    <option value="normal">Normal</option>
-                  </select>
-                </div>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                  <input
-                    type="datetime-local"
-                    required
-                    aria-label="Needed by"
-                    value={reqNeededBy}
-                    onChange={(e) => setReqNeededBy(e.target.value)}
-                    className={`rounded-xl border border-stone-300 px-2.5 py-2 text-xs ${focusRing}`}
-                  />
-                  <input
-                    type="number"
-                    min={0}
-                    step={1}
-                    aria-label="Blankets requested"
-                    placeholder="Blankets"
-                    value={reqBlankets}
-                    onChange={(e) => setReqBlankets(e.target.value)}
-                    className={`tabular-nums rounded-xl border border-stone-300 px-2.5 py-2 text-xs ${focusRing}`}
-                  />
-                  <input
-                    type="number"
-                    min={0}
-                    step={1}
-                    aria-label="Jackets requested"
-                    placeholder="Jackets"
-                    value={reqJackets}
-                    onChange={(e) => setReqJackets(e.target.value)}
-                    className={`tabular-nums rounded-xl border border-stone-300 px-2.5 py-2 text-xs ${focusRing}`}
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={submitting || liveShelters.length === 0}
-                  className={`btn-tactile self-start rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-2 text-xs font-semibold text-stone-900 hover:bg-stone-100 disabled:opacity-50 ${focusRing}`}
-                >
-                  Create Shelter Request
-                </button>
-              </form>
-            </div>
-          </section>
+        {mode === "live" && viewerRole === "coordinator" && (
+          <div hidden={activeTab !== "manage"}>
+            <ManageWorkspace points={livePoints} shelters={liveShelters} submitting={submitting} postJson={postJson} onSuccess={setActionMessage} />
+          </div>
         )}
 
         {/* Requests that need attention (Live & Interactive Sample Sandbox) */}
@@ -2929,76 +2498,7 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
           </section>
         )}
 
-        {/* Sample Claims Interactive Sandbox */}
-        {mode === "sample" && activeTab === "runs" && (
-          <section aria-label="Sample active pickups" className="mt-10">
-            <h2 className="text-lg font-semibold tracking-tight text-stone-900">
-              Practice deliveries ({sampleClaims.length})
-            </h2>
-            <p className="mt-1 text-xs text-stone-500">
-              Try pickup, delivery, and cancellation with example information. Your changes are not saved.
-            </p>
-            <div className="mt-3 grid gap-3 sm:grid-cols-2">
-              {sampleClaims.map((claim) => (
-                <div
-                  key={claim.id}
-                  className="dashboard-card rounded-2xl border border-stone-200 bg-white p-4 text-xs shadow-xs"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-stone-900">
-                      {claim.volunteerLabel}
-                    </span>
-                    <span
-                      className={`rounded-full px-2.5 py-0.5 font-semibold ${
-                        claim.status === "DELIVERED"
-                          ? "bg-emerald-100 text-emerald-900"
-                          : claim.status === "CANCELLED"
-                            ? "bg-stone-200 text-stone-700"
-                            : "bg-amber-100 text-amber-900"
-                      }`}
-                    >
-                      {deliveryStatusLabel(claim.status)}
-                    </span>
-                  </div>
-                  <p className="tabular-nums mt-1.5 font-medium text-stone-700">
-                    {claim.lines
-                      .map((l) => `${l.quantity} ${l.itemType}`)
-                      .join(" · ")}
-                  </p>
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {claim.status === "CLAIMED" && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => void handleTransitionClaim(claim.id, "PICKED_UP")}
-                          className={`btn-tactile rounded-xl bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-stone-800 ${focusRing}`}
-                        >
-                          Mark Picked Up
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleTransitionClaim(claim.id, "CANCELLED")}
-                          className={`btn-tactile rounded-xl border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 ${focusRing}`}
-                        >
-                          Cancel
-                        </button>
-                      </>
-                    )}
-                    {claim.status === "PICKED_UP" && (
-                      <button
-                        type="button"
-                        onClick={() => void handleTransitionClaim(claim.id, "DELIVERED")}
-                        className={`btn-tactile rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 ${focusRing}`}
-                      >
-                        Record Delivery
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
+        {mode === "sample" && activeTab === "runs" && <PracticeDeliveries claims={sampleClaims} onTransition={(id, status) => void handleTransitionClaim(id, status)} />}
           </div>
 
           {activeTab === "audit" && <div className="w-full shrink-0 lg:w-80">
