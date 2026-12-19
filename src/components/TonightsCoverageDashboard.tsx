@@ -1359,7 +1359,7 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
         aria-label="Workspace controls"
         className="chrome-translucent sticky top-0 z-20 border-b border-stone-200/80"
       >
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">
+        <div className="flex w-full flex-wrap items-center justify-between gap-3 px-3 py-3 sm:px-4 lg:px-4">
           <div className="flex items-center gap-2.5">
             <span aria-hidden="true" className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-900 text-base font-semibold text-white">✳</span>
             <span className="text-sm font-semibold tracking-tight text-stone-900">
@@ -1476,8 +1476,8 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
         </div>
       </nav>
 
-      <div className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
-        <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
+      <div className="w-full px-3 py-5 sm:px-4 lg:px-4">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:gap-5">
           <SidebarNav
             activeTab={activeTab}
             onSelectTab={navigateTo}
