@@ -1,6 +1,6 @@
 # HTTPS deployment readiness
 
-Status: **not deployed and not safe to expose publicly**. The proxy, login, and logout use centralized origin checks. Local HTTP is the default. HTTPS requires explicit `PUBLIC_HTTPS_ENABLED=true`, `REQUIRE_ORGANIZATION_MEMBERSHIP=true`, a valid `PUBLIC_HTTPS_ORIGIN`, and an `ORG_TABLE_MAP` whose distinct tenant tables exclude the auth table. These checks validate configuration, not the actual isolation implementation. Do not set these production options until all tenant and HTTPS tests below pass.
+Status: the updated fictional-data demo is deployed at https://blanket-run-1gobed.amplify.app. The two demo organizations use separate tables and verified memberships. Live smoke tests covered sign-in, role and cross-organization denial, claims, pickup, partial receipt, reconciliation, CSV export, S3 archive and logout. Further work in `PRODUCTION_REVIEW.md` is required before production use.
 
 Before enabling a public endpoint:
 
@@ -14,7 +14,7 @@ Reference: [AWS Amplify Next.js support and middleware guidance](https://docs.aw
 
 ## Cost and CLI constraints
 
-AWS documents a free Amplify Basic plan with usage limits, but DynamoDB, Cognito, CloudWatch and other independently provisioned services can be billed separately. A per-account ₹500/month ceiling cannot be guaranteed from the hosting plan alone. Set a conservative budget alarm and monitor all service usage; budget alerts do not automatically stop charges. Verify the actual account, region, free-tier and usage assumptions before creating anything. The system AWS CLI was version 2.40.3 and did not recognize `amplifygen3`; an isolated AWS-signed CLI 2.44.3 was extracted under `F:\PROJECTS\.blanket-aws-tools` without replacing the system installation. No hosting service has been provisioned.
+AWS documents a free Amplify Basic plan with usage limits, but DynamoDB, Cognito, CloudWatch and other independently provisioned services can be billed separately. A per-account ₹500/month ceiling cannot be guaranteed from the hosting plan alone. A $3 account budget with email alerts is configured; it does not automatically stop charges. The system AWS CLI was version 2.40.3 and did not recognize `amplifygen3`; an isolated AWS-signed CLI 2.44.3 was extracted under `F:\PROJECTS\.blanket-aws-tools` without replacing the system installation.
 
 References: [Amplify pricing](https://aws.amazon.com/amplify/pricing/), [pricing and spend limits](https://docs.aws.amazon.com/amplify/latest/userguide/pricing.html), [AWS Builder Center CLI guide](https://builder.aws.com/content/3NAOwCCvWFVv6OBDblSEhXcaFDg/how-to-build-and-deploy-a-full-stack-app-with-aws-amplify).
 

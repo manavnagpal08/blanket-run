@@ -917,7 +917,10 @@ export async function createAtomicClaim(
     ]),
   ];
 
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  // Competing transactions can both be cancelled while DynamoDB resolves locks.
+  // Retry a bounded number of times with jitter; every retry retains the same
+  // idempotency condition and transaction payload.
+  for (let attempt = 0; attempt < 5; attempt += 1) {
     try {
       await doc.send(new TransactWriteCommand({ TransactItems: transactItems }));
       return { claim, idempotentReplay: false };
@@ -946,10 +949,10 @@ export async function createAtomicClaim(
         }
 
         if (
-          attempt === 0 &&
+          attempt < 4 &&
           reasons.some((r) => r?.Code === "TransactionConflict")
         ) {
-          await new Promise((r) => setTimeout(r, 80 + Math.floor(Math.random() * 60)));
+          await new Promise((r) => setTimeout(r, 80 * (attempt + 1) + Math.floor(Math.random() * 160)));
           continue;
         }
 

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { handleApiError } from "@/lib/api-helpers";
 import { recordPartialReceipt } from "@/lib/db/partial-receipts";
-import { verifyPrincipal } from "@/lib/security/session";
+import { requireAuth } from "@/lib/auth/session";
 import { tenantTable } from "@/lib/db/tenant-table";
 
 const schema = z.object({
@@ -13,11 +13,10 @@ const schema = z.object({
 
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   try {
-    const user = await verifyPrincipal(request);
-    if (!user || user.role !== "coordinator") return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    const user = await requireAuth(request, { allowedRoles: ["coordinator"] });
     const input = schema.parse(await request.json());
     const { id } = await context.params;
-    const result = await recordPartialReceipt({ ...input, claimId: id, actor: user.sub }, tenantTable(user.orgId));
+    const result = await recordPartialReceipt({ ...input, claimId: id, actor: user.userId }, tenantTable(user.orgId));
     return NextResponse.json(result);
   } catch (error) { return handleApiError(error); }
 }

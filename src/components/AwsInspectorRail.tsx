@@ -29,7 +29,7 @@ export interface AwsHealthSnapshot {
   s3Archive?: {
     configured: boolean;
     bucket: string | null;
-    privateAccessBlocked: boolean;
+    privateAccessBlocked: boolean | null;
   };
   cloudwatch?: {
     namespace: string;
@@ -105,7 +105,7 @@ export function AwsInspectorRail({
           <div className="flex items-center justify-between gap-2">
             <dt className="text-stone-400">GSI1 Index</dt>
             <dd className="font-mono text-emerald-300">
-              {health?.dynamodb.gsi1Status ?? "ACTIVE"}
+              {health?.dynamodb.gsi1Status ?? "Not checked"}
             </dd>
           </div>
           <div className="flex items-center justify-between gap-2">
@@ -118,7 +118,7 @@ export function AwsInspectorRail({
           <div className="flex items-center justify-between gap-2">
             <dt className="text-stone-400">Private S3</dt>
             <dd className="font-mono text-emerald-300">
-              {health?.s3Archive?.configured ? "BlockPublicAccess: ON" : "Local"}
+              {health?.s3Archive?.configured ? "Configured; public access not verified" : "Not configured"}
             </dd>
           </div>
           <div className="flex items-center justify-between gap-2">

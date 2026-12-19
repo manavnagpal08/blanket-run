@@ -35,6 +35,7 @@ async function loginAs(email: string, password: string) {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
+      Origin: "http://localhost",
       "x-forwarded-for": `10.0.1.${Math.floor(Math.random() * 200) + 1}`,
     },
     body: JSON.stringify({ email, password }),

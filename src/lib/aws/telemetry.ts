@@ -38,7 +38,7 @@ export async function emitOperationalMetric(params: {
   unit?: StandardUnit;
   orgId: string;
 }): Promise<void> {
-  if (process.env.VITEST) return;
+  if (process.env.VITEST || process.env.ENABLE_CLOUDWATCH_METRICS !== "true") return;
   try {
     const cw = getCloudWatchClient();
     await cw.send(
@@ -64,7 +64,8 @@ export async function emitOperationalMetric(params: {
 
 export async function fetchOperationalMetrics(
   orgId: string
-): Promise<Record<OperationalMetricName, number>> {
+): Promise<Record<OperationalMetricName, number> | null> {
+  if (process.env.ENABLE_CLOUDWATCH_METRICS !== "true") return null;
   const empty: Record<OperationalMetricName, number> = {
     ClaimReserved: 0,
     ClaimConflictBlocked: 0,
@@ -110,7 +111,7 @@ export async function fetchOperationalMetrics(
       empty[metricNames[i]!] = sum;
     }
   } catch {
-    // Return zeroed metrics if CloudWatch query is unavailable
+    return null;
   }
 
   return empty;

@@ -1,3 +1,4 @@
+import { tenantTable } from "@/lib/db/tenant-table";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { handleApiError } from "@/lib/api-helpers";
@@ -39,7 +40,7 @@ export async function POST(
       neededBy: parsed.neededBy,
       actor: user.email,
       orgId: user.orgId,
-    });
+    }, tenantTable(user.orgId));
     return NextResponse.json({ request: updated }, { status: 200 });
   } catch (err) {
     return handleApiError(err);

@@ -12,6 +12,7 @@ import { buildHandoff } from "@/lib/handoff";
 import { isSnapshotRecent } from "@/lib/snapshot";
 import { claimAttemptSlot, getClaimAttemptId } from "@/lib/claim-attempt";
 import { toLocalDateTimeInput } from "@/lib/datetime";
+import { deliveryStatusLabel } from "@/lib/delivery-labels";
 import {
   SAMPLE_CLAIMS,
   SAMPLE_COLLECTION_POINTS,
@@ -41,6 +42,10 @@ import {
 import { CoverageVisualBar } from "./CoverageVisualBar";
 import { AlertIcon, ClockIcon, DatabaseIcon, PackageIcon, ShieldIcon, TruckIcon } from "./Icons";
 import { InvariantAuditPanel } from "./InvariantAuditPanel";
+import { ShiftPlanner } from "./ShiftPlanner";
+import { WorkspaceHeader } from "./WorkspaceHeader";
+import { CoverageSummary } from "./CoverageSummary";
+import { sectionFromPath, workspacePath } from "@/lib/workspace-navigation";
 import { type NavTab, SidebarNav } from "./SidebarNav";
 
 type DataMode = "live" | "sample";
@@ -97,11 +102,22 @@ function formatRelativeDeadline(iso: string, now: Date): string {
   return diffMin < 0 ? `Overdue by ${span}` : `Due in ${span}`;
 }
 
-export function TonightsCoverageDashboard() {
+export function TonightsCoverageDashboard({ initialSection = "coverage" }: { initialSection?: NavTab }) {
   const receiptOperationIds = useRef<Record<string, string>>({});
   const claimOperationIds = useRef<Record<string, string>>({});
   const [mode, setMode] = useState<DataMode>("sample");
-  const [activeTab, setActiveTab] = useState<NavTab>("coverage");
+  const [activeTab, setActiveTab] = useState<NavTab>(initialSection);
+  const navigateTo = useCallback((section: NavTab) => {
+    const path = workspacePath(section);
+    if (window.location.pathname !== path) window.history.pushState(null, "", path);
+    setActiveTab(section);
+    window.scrollTo({ top: 0, behavior: "auto" });
+  }, []);
+  useEffect(() => {
+    const onPopState = () => setActiveTab(sectionFromPath(window.location.pathname));
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
   const [traces, setTraces] = useState<OperationTraceEntry[]>([]);
   const [health, setHealth] = useState<AwsHealthSnapshot | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
@@ -111,7 +127,6 @@ export function TonightsCoverageDashboard() {
   const [auditEvents, setAuditEvents] = useState<AuditEventView[]>([]);
   const [viewerRole, setViewerRole] = useState<"coordinator" | "volunteer" | null>(null);
   const [viewerSubject, setViewerSubject] = useState<string | null>(null);
-  const [showManagePanel, setShowManagePanel] = useState(false);
   const [requestFilter, setRequestFilter] = useState<"all" | "urgent" | "review">("all");
   const [requestSearch, setRequestSearch] = useState("");
   const [clockNow, setClockNow] = useState(() => Date.now());
@@ -318,8 +333,8 @@ export function TonightsCoverageDashboard() {
   }, []);
 
   useEffect(() => {
-    void fetchHealth();
-  }, [fetchHealth]);
+    if (activeTab === "audit" && mode === "live" && authUser?.role === "coordinator") void fetchHealth();
+  }, [activeTab, mode, authUser?.role, fetchHealth]);
 
   useEffect(() => {
     if (mode === "live") {
@@ -479,7 +494,7 @@ export function TonightsCoverageDashboard() {
       setCpArea("");
       setInvCpId(res.collectionPoint.id);
       setActionMessage(
-        `Saved collection point "${res.collectionPoint.name}" to DynamoDB.`
+        `Added collection point "${res.collectionPoint.name}".`
       );
     }
   }
@@ -496,7 +511,7 @@ export function TonightsCoverageDashboard() {
     if (res?.inventory) {
       setInvConditionNote("");
       setActionMessage(
-        `Added ${qty} ${invItem} to DynamoDB inventory (available: ${res.inventory.available}).`
+        `Added ${qty} ${invItem}. ${res.inventory.available} are now available.`
       );
     }
   }
@@ -528,7 +543,7 @@ export function TonightsCoverageDashboard() {
       setShelterName("");
       setShelterArea("");
       setReqShelterId(res.shelter.id);
-      setActionMessage(`Saved shelter "${res.shelter.name}" to DynamoDB.`);
+      setActionMessage(`Added shelter "${res.shelter.name}".`);
     }
   }
 
@@ -551,7 +566,7 @@ export function TonightsCoverageDashboard() {
       items,
     });
     if (res?.request) {
-      setActionMessage("Saved shelter request to DynamoDB.");
+      setActionMessage("Shelter request added.");
     }
   }
 
@@ -574,7 +589,7 @@ export function TonightsCoverageDashboard() {
 
     const res = await postJson(`/api/requests/${requestId}/reconfirm`, {});
     if (res?.request) {
-      setActionMessage("Reconfirmation timestamp saved to DynamoDB.");
+      setActionMessage("Shelter need confirmed.");
     }
   }
 
@@ -760,7 +775,7 @@ export function TonightsCoverageDashboard() {
           : req
       )
     );
-    setActiveTab("exceptions");
+    navigateTo("exceptions");
     setLiveError(
       "Coordinator review needed (blankets): proposed 3, but 6 already committed (PICKED_UP). Switched to Exception Queue."
     );
@@ -1008,7 +1023,7 @@ export function TonightsCoverageDashboard() {
         : {}),
     });
     if (res?.claim) {
-      setActionMessage(`Claim updated to ${res.claim.status} in DynamoDB.`);
+      setActionMessage(`Delivery updated: ${deliveryStatusLabel(res.claim.status as ClaimStatus)}.`);
     }
   }
 
@@ -1096,7 +1111,7 @@ export function TonightsCoverageDashboard() {
       setLiveError(res.pendingChange.reason);
     } else if (res?.applied) {
       setActionMessage(
-        `Updated ${itemType} requested quantity to ${proposedRequested} in DynamoDB.`
+        `Updated the requested ${itemType} quantity to ${proposedRequested}.`
       );
     }
   }
@@ -1158,7 +1173,14 @@ export function TonightsCoverageDashboard() {
   }
 
   async function handleLogout() {
-    await fetch("/api/auth/logout", { method: "POST" });
+    const csrf = getCsrfTokenFromCookie();
+    try {
+      const response = await fetch("/api/auth/logout", { method: "POST", headers: csrf ? { "X-CSRF-Token": csrf } : {} });
+      if (!response.ok) throw new Error("Could not sign out. Please try again.");
+    } catch (err) {
+      setLiveError(err instanceof Error ? err.message : "Could not sign out.");
+      return;
+    }
     setAuthUser(null);
     setViewerRole(null);
     setViewerSubject(null);
@@ -1202,7 +1224,7 @@ export function TonightsCoverageDashboard() {
                   : "bg-amber-100 text-amber-900"
               }`}
             >
-              {mode === "live" ? "Live AWS DynamoDB" : "Sample Data (Fictional)"}
+              {mode === "live" ? "Your organisation" : "Practice mode"}
             </span>
           </div>
 
@@ -1221,7 +1243,7 @@ export function TonightsCoverageDashboard() {
                     : "text-stone-700 hover:bg-stone-100"
                 }`}
               >
-                Live AWS
+                Your organisation
               </button>
               <button
                 type="button"
@@ -1232,7 +1254,7 @@ export function TonightsCoverageDashboard() {
                     : "text-stone-700 hover:bg-stone-100"
                 }`}
               >
-                Sample Demo
+                Try the demo
               </button>
             </div>
 
@@ -1240,11 +1262,10 @@ export function TonightsCoverageDashboard() {
               <>
                 {viewerRole === "coordinator" && <button
                   type="button"
-                  onClick={() => setShowManagePanel((v) => !v)}
-                  aria-expanded={showManagePanel}
+                  onClick={() => navigateTo("manage")}
                   className={`btn-tactile rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-900 hover:bg-stone-50 ${focusRing}`}
                 >
-                  {showManagePanel ? "Hide Supply Forms" : "Add Stock / Needs"}
+                  Add supplies or a request
                 </button>}
                 {viewerRole === "coordinator" && <button
                   type="button"
@@ -1311,9 +1332,8 @@ export function TonightsCoverageDashboard() {
         <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
           <SidebarNav
             activeTab={activeTab}
-            onSelectTab={setActiveTab}
+            onSelectTab={navigateTo}
             mode={mode}
-            onSelectMode={setMode}
             authUser={authUser}
             onLogout={() => void handleLogout()}
             counts={{
@@ -1333,7 +1353,7 @@ export function TonightsCoverageDashboard() {
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold">
-                Fictional Sample Data — In-Memory Preview
+                Practice with example information
               </span>
               <span className="text-xs text-amber-800">
                 Reference time:{" "}
@@ -1341,9 +1361,7 @@ export function TonightsCoverageDashboard() {
               </span>
             </div>
             <p className="mt-1 text-xs leading-relaxed text-amber-900">
-              Organizations, quantities, and claims in this view are fictional.
-              Switch to <strong>Live AWS</strong> to persist real records and
-              atomic claims to DynamoDB.
+              Everything here is fictional. You can try the workflow without changing saved information. Switch to <strong>Your organisation</strong> when you are ready to sign in.
             </p>
           </div>
         ) : (
@@ -1354,11 +1372,11 @@ export function TonightsCoverageDashboard() {
             <span className="font-semibold text-stone-900">
               {authUser
                 ? `${authUser.email} (${authUser.role} · ${authUser.orgId})`
-                : "Sign in required for Live AWS DynamoDB"}:
+                : "Sign in to your organisation"}:
             </span>{" "}
             {authUser ? (
               <>
-                Connected to AWS DynamoDB.{" "}
+                Your organisation’s information is connected.{" "}
                 {lastSyncedAt
                   ? `Last refreshed at ${lastSyncedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`
                   : "Live data has not been refreshed."}{" "}
@@ -1368,7 +1386,7 @@ export function TonightsCoverageDashboard() {
                 Keep this local demo limited to fictional data.
               </>
             ) : (
-              "Authenticate with your Cognito demo account below, or switch to Sample Demo."
+              "Sign in below, or switch to the demo to practise."
             )}
           </div>
         )}
@@ -1380,18 +1398,17 @@ export function TonightsCoverageDashboard() {
             className="mb-8 rounded-2xl border border-stone-200 bg-white p-6 shadow-xs"
           >
             <h2 className="text-base font-bold text-stone-900">
-              Sign in with Amazon Cognito
+              Sign in to your organisation
             </h2>
             <p className="mt-1 text-xs text-stone-600">
-              Roles (<code>coordinator</code> / <code>volunteer</code>) and
-              organization membership are verified server-side from Cognito JWTs.
+              Use the account provided by your coordinator.
             </p>
             <form
               onSubmit={handleLogin}
               className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3"
             >
               <input
-                type="email"
+                type="text"
                 required
                 autoComplete="username"
                 placeholder="Email (e.g. coordinator@demo.local)"
@@ -1499,142 +1516,9 @@ export function TonightsCoverageDashboard() {
           </div>
         )}
 
-        {/* Header */}
-        <header className="dashboard-intro mb-6 overflow-hidden rounded-3xl border border-emerald-900/10 px-5 py-6 sm:px-7">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.16em] text-emerald-800">
-                <ShieldIcon className="h-3.5 w-3.5" />
-                Winter relief command center
-              </p>
-              <h1 className="display-heading text-3xl font-bold text-stone-900 sm:text-4xl">
-                Tonight&apos;s Coverage
-              </h1>
-              <p className="mt-2 max-w-xl text-sm leading-6 text-stone-700">
-                Prioritized shelter needs, atomic stock reservations, and live exception resolution.
-              </p>
-            </div>
-            <div className="no-print flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => setActiveTab("coverage")}
-                className={`btn-tactile inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold ${focusRing} ${
-                  activeTab === "coverage"
-                    ? "bg-stone-900 text-white"
-                    : "border border-stone-200 bg-white text-stone-700 hover:bg-stone-50"
-                }`}
-              >
-                <ClockIcon className="h-3.5 w-3.5" />
-                Coverage ({rankedItems.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab("runs")}
-                className={`btn-tactile inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold ${focusRing} ${
-                  activeTab === "runs"
-                    ? "bg-stone-900 text-white"
-                    : "border border-stone-200 bg-white text-stone-700 hover:bg-stone-50"
-                }`}
-              >
-                <TruckIcon className="h-3.5 w-3.5" />
-                Runs ({mode === "sample" ? sampleClaims.length : liveClaims.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab("points")}
-                className={`btn-tactile inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold ${focusRing} ${
-                  activeTab === "points"
-                    ? "bg-stone-900 text-white"
-                    : "border border-stone-200 bg-white text-stone-700 hover:bg-stone-50"
-                }`}
-              >
-                <PackageIcon className="h-3.5 w-3.5" />
-                Points ({activeCollectionPoints.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab("exceptions")}
-                className={`btn-tactile inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold ${focusRing} ${
-                  activeTab === "exceptions"
-                    ? "bg-amber-700 text-white"
-                    : "border border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100"
-                }`}
-              >
-                <AlertIcon className="h-3.5 w-3.5" />
-                Exceptions ({exceptionQueueItems.length})
-              </button>
-              {mode === "live" && viewerRole === "coordinator" && (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("audit")}
-                  className={`btn-tactile inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold ${focusRing} ${
-                    activeTab === "audit"
-                      ? "bg-stone-900 text-white"
-                      : "border border-stone-200 bg-white text-stone-700 hover:bg-stone-50"
-                  }`}
-                >
-                  <DatabaseIcon className="h-3.5 w-3.5" />
-                  Audit ({auditEvents.length})
-                </button>
-              )}
-            </div>
-          </div>
-        </header>
+        <WorkspaceHeader section={activeTab} />
 
-        {/* Summary Strip: Available, Reserved, Delivered, Outstanding kept distinct */}
-        <section
-          aria-label="Supply and demand summary"
-          className="mb-8 grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4"
-        >
-          <div className="dashboard-card rounded-2xl border border-stone-200/90 bg-white p-4 shadow-xs">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
-              Available Stock
-            </p>
-            <p className="tabular-nums mt-2 text-lg font-bold text-stone-900 sm:text-xl">
-              {stockSummary.blankets.available} blankets · {stockSummary.jackets.available} jackets
-            </p>
-            <p className="mt-1 text-xs text-stone-500">
-              Blankets &amp; jackets unreserved
-            </p>
-            {stockSummary.blankets.writtenOff + stockSummary.jackets.writtenOff > 0 && <p className="mt-1 text-xs text-stone-600">{stockSummary.blankets.writtenOff + stockSummary.jackets.writtenOff} units written off</p>}
-          </div>
-
-          <div className="dashboard-card rounded-2xl border border-rose-200/80 bg-white p-4 shadow-xs">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-rose-700">
-              Outstanding Need
-            </p>
-            <p className="tabular-nums mt-2 text-lg font-bold text-rose-700 sm:text-xl">
-              {demandSummary.outstanding} units
-            </p>
-            <p className="mt-1 text-xs text-stone-500">
-              Across {rankedItems.length} active requests
-            </p>
-          </div>
-
-          <div className="dashboard-card rounded-2xl border border-amber-200/80 bg-white p-4 shadow-xs">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-800">
-              Reserved (In Progress)
-            </p>
-            <p className="tabular-nums mt-2 text-lg font-bold text-amber-700 sm:text-xl">
-              {demandSummary.reserved} units
-            </p>
-            <p className="mt-1 text-xs text-stone-500">
-              Claimed, awaiting delivery
-            </p>
-          </div>
-
-          <div className="dashboard-card rounded-2xl border border-emerald-200/80 bg-white p-4 shadow-xs">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-800">
-              Delivered (Fulfilled)
-            </p>
-            <p className="tabular-nums mt-2 text-lg font-bold text-emerald-700 sm:text-xl">
-              {demandSummary.fulfilled} units
-            </p>
-            <p className="mt-1 text-xs text-stone-500">
-              Self-reported as delivered
-            </p>
-          </div>
-        </section>
+        {activeTab === "coverage" && <CoverageSummary blankets={stockSummary.blankets} jackets={stockSummary.jackets} outstanding={demandSummary.outstanding} reserved={demandSummary.reserved} delivered={demandSummary.fulfilled} requestCount={rankedItems.length} />}
 
         {/* Collection Points & Stock Levels */}
         {activeTab === "points" && activeCollectionPoints.length > 0 && (
@@ -1698,7 +1582,7 @@ export function TonightsCoverageDashboard() {
         {/* Collapsible Live Coordinator Forms (or dedicated Setup tab) */}
         {mode === "live" &&
           viewerRole === "coordinator" &&
-          (showManagePanel || activeTab === "manage") && (
+          activeTab === "manage" && (
           <section
             aria-label="Manage live inventory and requests"
             className="mb-8 grid grid-cols-1 gap-4 md:grid-cols-2"
@@ -1706,16 +1590,19 @@ export function TonightsCoverageDashboard() {
             {/* Collection Point + Inventory */}
             <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
               <h2 className="text-sm font-bold text-stone-900">
-                1. Collection Points &amp; Stock
+                Collection points and supplies
               </h2>
               <form
                 onSubmit={handleCreateCollectionPoint}
                 className="mt-3 flex flex-col gap-2.5"
               >
+                <p className="text-sm font-semibold text-stone-800">Add a collection point</p>
+                <p className="text-xs text-stone-600">A collection point is where volunteers pick up donated items.</p>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <input
                     type="text"
                     required
+                    aria-label="Collection point name"
                     placeholder="Collection point name"
                     value={cpName}
                     onChange={(e) => setCpName(e.target.value)}
@@ -1724,6 +1611,7 @@ export function TonightsCoverageDashboard() {
                   <input
                     type="text"
                     required
+                    aria-label="Collection point area"
                     placeholder="Area label (no street address)"
                     value={cpArea}
                     onChange={(e) => setCpArea(e.target.value)}
@@ -1743,6 +1631,8 @@ export function TonightsCoverageDashboard() {
                 onSubmit={handleAddInventory}
                 className="mt-4 flex flex-col gap-2.5 border-t border-stone-100 pt-4"
               >
+                <p className="text-sm font-semibold text-stone-800">Add donated supplies</p>
+                <p className="text-xs text-stone-600">Choose a collection point, item, and quantity.</p>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                   <select
                     aria-label="Select collection point"
@@ -1803,8 +1693,9 @@ export function TonightsCoverageDashboard() {
                 className="mt-4 flex flex-col gap-2 border-t border-stone-100 pt-4"
               >
                 <p className="text-xs font-semibold text-stone-700">
-                  Write Off Damaged / Unusable Stock
+                  Remove damaged supplies
                 </p>
+                <p className="text-xs text-stone-600">Uses the collection point and item selected above.</p>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                   <input
                     type="number"
@@ -1833,7 +1724,7 @@ export function TonightsCoverageDashboard() {
                   disabled={submitting || livePoints.length === 0}
                   className={`btn-tactile self-start rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50 ${focusRing}`}
                 >
-                  Record Write-Off
+                  Record damaged supplies
                 </button>
               </form>
             </div>
@@ -1841,16 +1732,19 @@ export function TonightsCoverageDashboard() {
             {/* Shelter + Request */}
             <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
               <h2 className="text-sm font-bold text-stone-900">
-                2. Shelters &amp; Needs
+                Shelters and requests
               </h2>
               <form
                 onSubmit={handleCreateShelter}
                 className="mt-3 flex flex-col gap-2.5"
               >
+                <p className="text-sm font-semibold text-stone-800">Add a shelter</p>
+                <p className="text-xs text-stone-600">Add the shelter before creating its request.</p>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <input
                     type="text"
                     required
+                    aria-label="Shelter name"
                     placeholder="Shelter name"
                     value={shelterName}
                     onChange={(e) => setShelterName(e.target.value)}
@@ -1859,6 +1753,7 @@ export function TonightsCoverageDashboard() {
                   <input
                     type="text"
                     required
+                    aria-label="Shelter area"
                     placeholder="Area label (no street address)"
                     value={shelterArea}
                     onChange={(e) => setShelterArea(e.target.value)}
@@ -1878,6 +1773,8 @@ export function TonightsCoverageDashboard() {
                 onSubmit={handleCreateRequest}
                 className="mt-4 flex flex-col gap-2.5 border-t border-stone-100 pt-4"
               >
+                <p className="text-sm font-semibold text-stone-800">Create a request</p>
+                <p className="text-xs text-stone-600">Tell volunteers what is needed and when.</p>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <select
                     aria-label="Select shelter"
@@ -1949,18 +1846,18 @@ export function TonightsCoverageDashboard() {
           </section>
         )}
 
-        {/* Coordinator Exception Queue (Live & Interactive Sample Sandbox) */}
+        {/* Requests that need attention (Live & Interactive Sample Sandbox) */}
         {(mode === "sample" || viewerRole === "coordinator") &&
           (activeTab === "exceptions" ||
             (activeTab === "coverage" && exceptionQueueItems.length > 0)) && (
           <section
-            aria-label="Coordinator Exception Queue"
+            aria-label="Requests that need attention"
             className="mb-8 rounded-2xl border border-amber-200/90 bg-white p-5 shadow-xs"
           >
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-bold tracking-tight text-stone-900">
-                  Coordinator Exception Queue
+                  Requests that need attention
                 </h2>
                 <span
                   className={`tabular-nums rounded-full px-2.5 py-0.5 text-xs font-semibold ${
@@ -1980,7 +1877,7 @@ export function TonightsCoverageDashboard() {
 
             {exceptionQueueItems.length === 0 ? (
               <p className="mt-3 text-xs text-stone-500">
-                No unresolved need-change exceptions in DynamoDB.
+                There are no changed requests waiting for review.
               </p>
             ) : (
               <div className="mt-4 space-y-4">
@@ -2061,7 +1958,7 @@ export function TonightsCoverageDashboard() {
                                 </span>{" "}
                                 · {qty} {ex.pending.itemType} ·{" "}
                                 <span className="font-semibold">
-                                  {claim.status}
+                                  {deliveryStatusLabel(claim.status)}
                                 </span>
                                 {claim.status === "CLAIMED" ? (
                                   <p className="mt-0.5 text-[11px] text-stone-600">
@@ -2138,6 +2035,7 @@ export function TonightsCoverageDashboard() {
         )}
 
         {/* Ranked Shelter Requests */}
+        {activeTab === "coverage" && <ShiftPlanner points={activeCollectionPoints} inventory={activeInventory} requests={activeRequests} shelters={activeShelters} now={referenceNow} mode={mode} snapshotRecent={snapshotRecent} />}
         {activeTab === "coverage" && (
         <section aria-label="Ranked shelter requests" className="space-y-5">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -2163,14 +2061,14 @@ export function TonightsCoverageDashboard() {
 
           {mode === "live" && liveLoading && (
             <div className="rounded-2xl border border-stone-200 bg-white p-6 text-sm text-stone-600 shadow-xs">
-              Loading live records from AWS DynamoDB...
+              Loading your organisation’s information...
             </div>
           )}
 
           {mode === "live" && !liveLoading && rankedItems.length === 0 && (
             <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-6 text-sm text-stone-600">
               <p className="font-medium text-stone-900">
-                No active shelter requests in DynamoDB yet.
+                There are no active shelter requests yet.
               </p>
               <p className="mt-1 text-xs text-stone-500">
                 Click <strong>Add Stock / Needs</strong> in the top bar to add a
@@ -2367,18 +2265,10 @@ export function TonightsCoverageDashboard() {
                                 {line.availableAtPoint}
                               </td>
                               <td className="py-2 pr-3 font-semibold text-emerald-800">
-                                {line.suggestedCover}{" "}
-                                <span className="font-normal text-stone-500">
-                                  (min({line.availableAtPoint},{" "}
-                                  {line.outstanding}))
-                                </span>
+                                {line.suggestedCover}
                               </td>
                               <td className="py-2 font-semibold text-rose-700">
-                                {line.shortageAtPoint}{" "}
-                                <span className="font-normal text-stone-500">
-                                  (max(0, {line.outstanding} -{" "}
-                                  {line.availableAtPoint}))
-                                </span>
+                                {line.shortageAtPoint}
                               </td>
                             </tr>
                           ))}
@@ -2615,8 +2505,7 @@ export function TonightsCoverageDashboard() {
                     : `Volunteer Claims & Delivery Status (${activeClaims.length} active)`}
                 </h2>
                 <p className="mt-1 text-xs text-stone-500">
-                  Conditional DynamoDB transitions: CLAIMED → PICKED_UP → DELIVERED,
-                  or CLAIMED → CANCELLED.
+                  Follow each delivery from reservation to pickup and receipt.
                 </p>
               </div>
               {liveClaims.length > activeClaims.length && (
@@ -2729,7 +2618,7 @@ export function TonightsCoverageDashboard() {
                                 : "bg-amber-100 text-amber-900"
                           }`}
                         >
-                          {claim.status}
+                          {deliveryStatusLabel(claim.status)}
                         </span>
                       </div>
                       <p className="mt-1 text-stone-600">
@@ -3044,10 +2933,10 @@ export function TonightsCoverageDashboard() {
         {mode === "sample" && activeTab === "runs" && (
           <section aria-label="Sample active pickups" className="mt-10">
             <h2 className="text-lg font-semibold tracking-tight text-stone-900">
-              Interactive Volunteer Runs (Sample Sandbox · {sampleClaims.length})
+              Practice deliveries ({sampleClaims.length})
             </h2>
             <p className="mt-1 text-xs text-stone-500">
-              In-memory fictional simulation—test Pick Up, Deliver, and Cancel here, or sign in to Live AWS for real DynamoDB persistence.
+              Try pickup, delivery, and cancellation with example information. Your changes are not saved.
             </p>
             <div className="mt-3 grid gap-3 sm:grid-cols-2">
               {sampleClaims.map((claim) => (
@@ -3068,7 +2957,7 @@ export function TonightsCoverageDashboard() {
                             : "bg-amber-100 text-amber-900"
                       }`}
                     >
-                      {claim.status}
+                      {deliveryStatusLabel(claim.status)}
                     </span>
                   </div>
                   <p className="tabular-nums mt-1.5 font-medium text-stone-700">
@@ -3112,7 +3001,7 @@ export function TonightsCoverageDashboard() {
         )}
           </div>
 
-          <div className="w-full shrink-0 lg:w-80">
+          {activeTab === "audit" && <div className="w-full shrink-0 lg:w-80">
             <AwsInspectorRail
               mode={mode}
               authUser={authUser}
@@ -3129,7 +3018,7 @@ export function TonightsCoverageDashboard() {
               onSeedLiveDemo={() => void handleSeedLiveDemo()}
               onArchiveToS3={() => void handleArchiveToS3()}
             />
-          </div>
+          </div>}
         </div>
       </div>
     </div>

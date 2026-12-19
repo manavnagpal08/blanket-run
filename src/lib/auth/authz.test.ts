@@ -46,6 +46,7 @@ async function loginAs(email: string, password: string) {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
+      Origin: "http://localhost",
       "x-forwarded-for": `10.0.0.${Math.floor(Math.random() * 200) + 1}`,
     },
     body: JSON.stringify({ email, password }),
@@ -452,7 +453,7 @@ describe("Phase 4 Security: Cognito Auth, Sessions, CSRF, RBAC, Org & Object Iso
     const logoutRes = await postLogout(
       new Request("http://localhost/api/auth/logout", {
         method: "POST",
-        headers: { Cookie: coord.cookieHeader },
+        headers: { Cookie: coord.cookieHeader, "X-CSRF-Token": coord.csrfToken },
       })
     );
     expect(logoutRes.status).toBe(200);

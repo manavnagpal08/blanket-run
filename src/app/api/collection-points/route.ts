@@ -1,3 +1,4 @@
+import { tenantTable } from "@/lib/db/tenant-table";
 import { NextResponse } from "next/server";
 import { handleApiError } from "@/lib/api-helpers";
 import { requireAuth } from "@/lib/auth/session";
@@ -25,7 +26,7 @@ export async function POST(request: Request) {
     const created = await createCollectionPoint({
       ...parsed,
       orgId: user.orgId,
-    });
+    }, tenantTable(user.orgId));
     return NextResponse.json({ collectionPoint: created }, { status: 201 });
   } catch (err) {
     return handleApiError(err);

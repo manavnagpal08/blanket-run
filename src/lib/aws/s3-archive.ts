@@ -12,6 +12,10 @@ const globalForS3 = globalThis as unknown as {
   s3Client?: S3Client;
 };
 
+function assertOrganizationId(orgId: string): void {
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(orgId)) throw new Error("FORBIDDEN: Invalid organization.");
+}
+
 export function getArchiveBucketName(): string {
   const bucket = process.env.S3_ARCHIVE_BUCKET;
   if (!bucket) {
@@ -38,6 +42,7 @@ export async function archiveShiftHandoffToS3(params: {
   presignedUrl: string;
   expiresInSeconds: number;
 }> {
+  assertOrganizationId(params.orgId);
   const bucket = getArchiveBucketName();
   const expiresInSeconds = params.expiresInSeconds ?? 60;
   const now = new Date();
@@ -89,6 +94,7 @@ export async function listShiftHandoffsFromS3(params: {
   limit?: number;
   expiresInSeconds?: number;
 }): Promise<{ bucket: string; items: ArchivedHandoffEntry[] }> {
+  assertOrganizationId(params.orgId);
   const bucket = getArchiveBucketName();
   const expiresInSeconds = params.expiresInSeconds ?? 60;
   const limit = Math.min(Math.max(params.limit ?? 10, 1), 25);

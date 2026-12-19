@@ -2,12 +2,12 @@ import { NextResponse } from "next/server";
 import {
   CSRF_COOKIE_NAME,
   SESSION_COOKIE_NAME,
-  getOptionalSession,
   revokePersistedSession,
+  requireAuth,
 } from "@/lib/auth/session";
 
 export async function POST(request: Request) {
-  const session = await getOptionalSession(request);
+  const session = await requireAuth(request);
   if (session?.sid) {
     await revokePersistedSession(session.sid);
   }

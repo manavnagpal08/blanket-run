@@ -19,9 +19,11 @@ import { GET } from "@/app/api/dashboard/route";
 
 afterEach(() => {
   vi.clearAllMocks();
+  delete process.env.ORG_TABLE_MAP;
 });
 
 it("scopes dashboard reads to the verified organization and rejects unauthenticated requests", async () => {
+  process.env.ORG_TABLE_MAP = JSON.stringify({ north: "tenant-north", south: "tenant-south" });
   const token = await createSessionToken({
     userId: "user-1",
     email: "coord@demo.local",
@@ -43,7 +45,7 @@ it("scopes dashboard reads to the verified organization and rejects unauthentica
     })
   );
   expect(res.status).toBe(200);
-  expect(mocks.dashboard).toHaveBeenCalledWith(expect.any(String), {
+  expect(mocks.dashboard).toHaveBeenCalledWith("tenant-north", {
     orgId: "north",
     role: "coordinator",
     userId: "user-1",
@@ -51,6 +53,7 @@ it("scopes dashboard reads to the verified organization and rejects unauthentica
 });
 
 it("ignores client-supplied organization and binds claims to verified session org & ownerSub", async () => {
+  process.env.ORG_TABLE_MAP = JSON.stringify({ north: "tenant-north", south: "tenant-south" });
   const token = await createSessionToken({
     userId: "user-2",
     email: "vol@demo.local",
@@ -79,4 +82,5 @@ it("ignores client-supplied organization and binds claims to verified session or
   expect((await POST(request)).status).toBe(201);
   expect(mocks.claim.mock.calls[0][0].orgId).toBe("north");
   expect(mocks.claim.mock.calls[0][0].ownerSub).toBe("user-2");
+  expect(mocks.claim.mock.calls[0][1]).toBe("tenant-north");
 });

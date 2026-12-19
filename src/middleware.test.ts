@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/security/session-store", () => ({ sessionActive: vi.fn(async () => true) }));
 import { NextRequest } from "next/server";
 import { proxy as middleware } from "./proxy";
@@ -8,6 +8,7 @@ import { sessionActive } from "@/lib/security/session-store";
 describe("local demo gate", () => {
   const password = "a-strong-demo-password-12345";
   const savedPoolId = process.env.COGNITO_USER_POOL_ID;
+  beforeEach(() => { delete process.env.COGNITO_USER_POOL_ID; });
   afterEach(() => {
     delete process.env.LOCAL_DEMO_PASSWORD;
     if (savedPoolId) process.env.COGNITO_USER_POOL_ID = savedPoolId;

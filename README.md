@@ -1,12 +1,12 @@
 # Blanket Run
 
-**Local demo access:** Stop any previously running server and start `npm run dev`. Open `http://127.0.0.1:3000/login`. The coordinator uses `COGNITO_DEMO_PASSWORD`; `volunteer-demo` uses `COGNITO_VOLUNTEER_PASSWORD`, both in ignored `.env.local`. Never publish credentials. This is a single-organization demo; receipt operations are coordinator-only. Do not expose it publicly or use real personal data. See `SECURITY_IMPLEMENTATION.md`.
+**Fictional demo:** The HTTPS demo is at https://blanket-run-1gobed.amplify.app. The demo account `coordinator@demo.local` and volunteer account `volunteer-a@demo.local` use the `DEMO_TEST_PASSWORD` value in the ignored local `.env.local`; never publish credentials. For local development, run `npm run dev` and open `http://127.0.0.1:3000/login`. Receipt operations are coordinator-only.
 
 **Partial receipts:** The coordinator can record quantities received and an optional discrepancy note. Entries are self-reported; unreceived items remain reserved until a coordinator accounts for the remainder as returned or written off. Legacy full-delivery actions are blocked after a partial receipt.
 
 **Winter Hacks MVP** — A responsive volunteer coordination app for winter blanket and jacket distribution, built with Next.js, TypeScript, and AWS DynamoDB.
 
-> **Important Notice:** This is a local demo using fictional data. Amazon Cognito authentication (`blanket-run-demo-pool`), `coordinator`/`volunteer` RBAC, `custom:orgId` organization isolation, CSRF protection, rate limiting, and security headers are implemented and tested locally. Do not deploy publicly without HTTPS, production IAM roles, and GSI-backed queries.
+> **Demo limitations:** This deployment is for fictional data. Verified Cognito memberships route each organization to a separate DynamoDB table. The application still needs distributed abuse protection, operational recovery, scalability work, and more deployment validation before production use. AWS Budgets sends alerts but cannot guarantee a spending cap. See `PRODUCTION_REVIEW.md`.
 
 ---
 
@@ -17,6 +17,7 @@ During winter, volunteer groups collect blankets and jackets at collection point
 ## Implemented Features
 
 1. **Tonight's Coverage Overview**
+   - Includes a shared-stock shift planner that allocates available units across requests in priority order and models incoming donations without making reservations or changing stock.
    - Ranks active shelter requests deterministically: coordinator-set `urgent` before `normal`, earliest `neededBy`, oldest `createdAt`.
    - Flags requests unconfirmed for 24+ hours (`Needs reconfirmation`) and past-due requests without hiding them.
    - Displays a transparent stock-coverage suggestion (`min(available, outstanding)` and `max(0, outstanding - available)`), choosing the collection point covering the most units (ties broken by name) and explicitly labeling it as a stock-coverage suggestion—not route distance or safety.

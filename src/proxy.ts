@@ -17,13 +17,12 @@ export async function proxy(request: NextRequest) {
   // When Cognito + SESSION_SECRET are active (and not running legacy LOCAL_DEMO_PASSWORD mode),
   // allow page routes to render the Cognito Sign-In / Sample UI while API routes enforce requireAuth().
   const cognitoActive = Boolean(
-    process.env.COGNITO_USER_POOL_ID && process.env.SESSION_SECRET && !configured
+    process.env.COGNITO_USER_POOL_ID && process.env.SESSION_SECRET
   );
   if (cognitoActive) {
     const reqOrigin = request.headers.get("origin");
     if (
       !["GET", "HEAD", "OPTIONS"].includes(request.method) &&
-      reqOrigin &&
       reqOrigin !== localOrigin
     ) {
       return new NextResponse("Invalid origin", { status: 403 });

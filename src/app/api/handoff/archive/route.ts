@@ -1,3 +1,4 @@
+import { tenantTable } from "@/lib/db/tenant-table";
 import { NextResponse } from "next/server";
 import { handleApiError } from "@/lib/api-helpers";
 import { requireAuth } from "@/lib/auth/session";
@@ -55,7 +56,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const data = await listLiveDashboardData(getTableName(), {
+    const data = await listLiveDashboardData(tenantTable(user.orgId), {
       orgId: user.orgId,
       role: user.role,
       userId: user.userId,

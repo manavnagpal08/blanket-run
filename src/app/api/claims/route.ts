@@ -1,3 +1,4 @@
+import { tenantTable } from "@/lib/db/tenant-table";
 import { NextResponse } from "next/server";
 import { handleApiError } from "@/lib/api-helpers";
 import { requireAuth } from "@/lib/auth/session";
@@ -33,7 +34,7 @@ export async function POST(request: Request) {
       ownerSub: user.userId,
       orgId: user.orgId,
       volunteerLabel: user.email,
-    });
+    }, tenantTable(user.orgId));
 
     if (!result.idempotentReplay) {
       await emitOperationalMetric({

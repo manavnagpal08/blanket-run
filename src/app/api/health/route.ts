@@ -1,6 +1,8 @@
+import { tenantTable } from "@/lib/db/tenant-table";
 import { DescribeTableCommand } from "@aws-sdk/client-dynamodb";
 import { NextResponse } from "next/server";
-import { getOptionalSession } from "@/lib/auth/session";
+import { requireAuth } from "@/lib/auth/session";
+import { handleApiError } from "@/lib/api-helpers";
 import { fetchOperationalMetrics } from "@/lib/aws/telemetry";
 import { getAwsRegion, getDynamoDocClient, getTableName } from "@/lib/db/client";
 import { listLiveDashboardData } from "@/lib/db/repository";
@@ -12,10 +14,15 @@ import {
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
+  let session;
+  try {
+    session = await requireAuth(request, { allowedRoles: ["coordinator"], requireCsrf: false });
+  } catch (error) {
+    return handleApiError(error);
+  }
   const region = getAwsRegion();
   const tableName = getTableName();
   const cognitoPoolId = process.env.COGNITO_USER_POOL_ID || null;
-  const session = await getOptionalSession(request);
 
   let dynamoStatus = "UNKNOWN";
   let gsi1Status = "NONE";
@@ -52,7 +59,7 @@ export async function GET(request: Request) {
 
   // Run live invariant audit only when authenticated (scoped to user's orgId)
   if (session) {
-    const data = await listLiveDashboardData(tableName, {
+    const data = await listLiveDashboardData(tenantTable(session.orgId), {
       orgId: session.orgId,
       role: session.role,
       userId: session.userId,
@@ -111,7 +118,7 @@ export async function GET(request: Request) {
     s3Archive: {
       configured: Boolean(process.env.S3_ARCHIVE_BUCKET),
       bucket: process.env.S3_ARCHIVE_BUCKET || null,
-      privateAccessBlocked: true,
+      privateAccessBlocked: null, // Bucket public-access settings have not been queried.
     },
     cloudwatch: {
       namespace: "BlanketRun/Operations",
@@ -121,7 +128,7 @@ export async function GET(request: Request) {
       httpOnlyCookies: true,
       csrfProtection: true,
       rbacRoles: ["coordinator", "volunteer"],
-      orgIsolation: true,
+      orgIsolation: null, // A status endpoint cannot certify tenant isolation.
       sessionRevocationInDynamo: true,
     },
     invariants: invariantCheck,

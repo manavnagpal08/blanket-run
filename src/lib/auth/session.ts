@@ -2,6 +2,8 @@ import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { DeleteCommand, GetCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
 import { createRemoteJWKSet, jwtVerify, SignJWT } from "jose";
 import { getDynamoDocClient, getTableName } from "@/lib/db/client";
+import { membershipRequired } from "@/lib/security/membership-mode";
+import { resolveVerifiedMembership } from "@/lib/security/verified-membership";
 
 export type UserRole = "coordinator" | "volunteer";
 
@@ -67,8 +69,8 @@ export async function verifyCognitoIdToken(
   }
 
   const userId = typeof payload.sub === "string" ? payload.sub : "";
-  const email = typeof payload.email === "string" ? payload.email : "";
-  const orgId =
+  const email = typeof payload.email === "string" ? payload.email : typeof payload["cognito:username"] === "string" ? payload["cognito:username"] : "";
+  let orgId =
     typeof payload["custom:orgId"] === "string" ? payload["custom:orgId"] : "";
   const groups = Array.isArray(payload["cognito:groups"])
     ? (payload["cognito:groups"] as unknown[])
@@ -81,6 +83,9 @@ export async function verifyCognitoIdToken(
     role = "volunteer";
   }
 
+  if (userId && role && membershipRequired()) {
+    orgId = (await resolveVerifiedMembership(userId, role)) ?? "";
+  }
   if (!userId || !email || !orgId || !role) {
     throw new Error(
       "FORBIDDEN: Account is missing required role group or organization assignment."
@@ -125,7 +130,7 @@ export async function createPersistedSession(
         sid,
         userId: user.userId,
         orgId: user.orgId,
-        ttl: nowSec + ttlSeconds,
+        expiresAt: nowSec + ttlSeconds,
         createdAt: new Date().toISOString(),
       },
     })
@@ -217,11 +222,8 @@ export function verifyCsrfRequest(request: Request): void {
 export async function getOptionalSession(
   request: Request
 ): Promise<VerifiedUser | null> {
-  const cookies = parseCookieHeader(request.headers.get("cookie"));
-  const token = cookies[SESSION_COOKIE_NAME];
-  if (!token) return null;
   try {
-    return await verifySessionToken(token);
+    return await requireAuth(request, { requireCsrf: false });
   } catch {
     return null;
   }
@@ -242,6 +244,11 @@ export async function requireAuth(
   }
 
   const user = await verifySessionToken(token);
+  if (membershipRequired()) {
+    if (!user.sid || user.orgId !== await resolveVerifiedMembership(user.userId, user.role)) {
+      throw new Error("UNAUTHORIZED: Active organization membership required.");
+    }
+  }
   if (user.sid) {
     const doc = getDynamoDocClient();
     const sessRes = await doc.send(
@@ -251,7 +258,7 @@ export async function requireAuth(
         ConsistentRead: true,
       })
     );
-    if (!sessRes.Item) {
+    if (!sessRes.Item || sessRes.Item.userId !== user.userId || sessRes.Item.orgId !== user.orgId || typeof sessRes.Item.expiresAt !== "number" || sessRes.Item.expiresAt <= Math.floor(Date.now() / 1000)) {
       throw new Error("UNAUTHORIZED: Session has been revoked.");
     }
   }

@@ -1,3 +1,4 @@
+import { tenantTable } from "@/lib/db/tenant-table";
 import { NextResponse } from "next/server";
 import { handleApiError } from "@/lib/api-helpers";
 import { requireAuth } from "@/lib/auth/session";
@@ -42,7 +43,7 @@ export async function POST(
       ownerSub: user.role === "volunteer" ? user.userId : undefined,
       acknowledgedByLabel: parsed.acknowledgedByLabel,
       acknowledgementNote: parsed.acknowledgementNote,
-    });
+    }, tenantTable(user.orgId));
 
     if (parsed.targetStatus === "DELIVERED") {
       const deliveredUnits = claim.lines.reduce((s, l) => s + l.quantity, 0);
