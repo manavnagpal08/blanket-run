@@ -35,9 +35,8 @@ import {
   type OperationTraceEntry,
 } from "./AwsInspectorRail";
 import { AlertIcon, ClockIcon, DatabaseIcon, PackageIcon, ShieldIcon, TruckIcon } from "./Icons";
-import { ShiftPlanner } from "./ShiftPlanner";
 import { WorkspaceHeader } from "./WorkspaceHeader";
-import { CoverageSummary } from "./CoverageSummary";
+import { TonightsNeedsOverview } from "./TonightsNeedsOverview";
 import { ManageWorkspace } from "./ManageWorkspace";
 import { CollectionPoints } from "./CollectionPoints";
 import { PracticeDeliveries } from "./PracticeDeliveries";
@@ -1184,8 +1183,8 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
             }}
           />
           <div className="min-w-0 flex-1">
-        {/* Data Source Context Notice */}
-        {mode === "sample" ? (
+        {/* Data Source Context Notice (displayed compactly inside TonightsNeedsOverview on the coverage tab) */}
+        {activeTab !== "coverage" && (mode === "sample" ? (
           <div
             role="status"
             className="mb-6 rounded-2xl border border-amber-300/90 bg-amber-50/90 p-4 text-sm text-amber-950"
@@ -1228,7 +1227,7 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
               "Sign in below, or switch to the demo to practise."
             )}
           </div>
-        )}
+        ))}
 
         {/* Cognito Sign-In Form when unauthenticated in Live mode */}
         {mode === "live" && !authUser && !liveLoading && (
@@ -1355,9 +1354,27 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
           </div>
         )}
 
-        <WorkspaceHeader section={activeTab} />
-
-        {activeTab === "coverage" && <CoverageSummary blankets={stockSummary.blankets} jackets={stockSummary.jackets} outstanding={demandSummary.outstanding} reserved={demandSummary.reserved} delivered={demandSummary.fulfilled} requestCount={rankedItems.length} />}
+        {activeTab === "coverage" ? (
+          <TonightsNeedsOverview
+            mode={mode}
+            authUser={authUser}
+            lastSyncedAt={lastSyncedAt}
+            snapshotRecent={snapshotRecent}
+            referenceTimeLabel={formatDateTime(SAMPLE_NOW_ISO, "Asia/Kolkata")}
+            points={activeCollectionPoints}
+            inventory={activeInventory}
+            requests={activeRequests}
+            shelters={activeShelters}
+            now={referenceNow}
+            rankedItems={rankedItems}
+            stockSummary={stockSummary}
+            demandSummary={demandSummary}
+            focusRing={focusRing}
+            onOpenCollectionPoints={() => navigateTo("points")}
+          />
+        ) : (
+          <WorkspaceHeader section={activeTab} />
+        )}
 
         {activeTab === "points" && <CollectionPoints points={activeCollectionPoints} inventory={activeInventory} canAdd={mode === "live" && viewerRole === "coordinator"} onAdd={() => navigateTo("manage")} />}
 
@@ -1371,11 +1388,12 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
         {(mode === "sample" || viewerRole === "coordinator") &&
           (activeTab === "exceptions" ||
             (activeTab === "coverage" && exceptionQueueItems.length > 0)) && (
-          <ExceptionQueue exceptionQueueItems={exceptionQueueItems} submitting={submitting} focusRing={focusRing} formatDateTime={formatDateTime} handleTransitionClaim={handleTransitionClaim} handleProposeNeedChange={handleProposeNeedChange} handleWithdrawNeedChange={handleWithdrawNeedChange} />
+          <div className={activeTab === "coverage" ? "mt-3.5" : ""}>
+            <ExceptionQueue exceptionQueueItems={exceptionQueueItems} submitting={submitting} focusRing={focusRing} formatDateTime={formatDateTime} handleTransitionClaim={handleTransitionClaim} handleProposeNeedChange={handleProposeNeedChange} handleWithdrawNeedChange={handleWithdrawNeedChange} />
+          </div>
         )}
 
         {/* Ranked Shelter Requests */}
-        {activeTab === "coverage" && <ShiftPlanner points={activeCollectionPoints} inventory={activeInventory} requests={activeRequests} shelters={activeShelters} now={referenceNow} mode={mode} snapshotRecent={snapshotRecent} />}
         <div hidden={activeTab !== "coverage"}>
         <RankedRequests rankedItems={rankedItems} mode={mode} liveLoading={liveLoading} viewerRole={viewerRole} viewerSubject={viewerSubject} submitting={submitting} snapshotRecent={snapshotRecent} referenceNow={referenceNow} activeCollectionPoints={activeCollectionPoints} activeInventory={activeInventory} focusRing={focusRing} handleReconfirm={handleReconfirm} handleClaimCoverage={handleClaimCoverage} handleProposeNeedChange={handleProposeNeedChange} />
         </div>
