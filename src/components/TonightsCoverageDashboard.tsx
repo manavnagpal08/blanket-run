@@ -27,7 +27,6 @@ import type {
   CollectionPoint,
   InventoryRecord,
   ItemType,
-  PendingNeedChange,
   Shelter,
   ShelterRequest,
 } from "@/lib/types";
@@ -46,6 +45,9 @@ import { CoverageSummary } from "./CoverageSummary";
 import { ManageWorkspace } from "./ManageWorkspace";
 import { CollectionPoints } from "./CollectionPoints";
 import { PracticeDeliveries } from "./PracticeDeliveries";
+import { ExceptionQueue } from "./ExceptionQueue";
+import { LiveDeliveries } from "./LiveDeliveries";
+import { buildExceptionQueue } from "@/lib/exception-queue";
 import { sectionFromPath, workspacePath } from "@/lib/workspace-navigation";
 import { type NavTab, SidebarNav } from "./SidebarNav";
 
@@ -176,9 +178,7 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
   const [customClaimQty, setCustomClaimQty] = useState<
     Record<string, Partial<Record<ItemType, string>>>
   >({});
-  const [showArchivedClaims, setShowArchivedClaims] = useState(false);
   const [ackLabelByClaim, setAckLabelByClaim] = useState<Record<string, string>>({});
-  const [printClaimId, setPrintClaimId] = useState<string | null>(null);
   const [s3ArchiveResult, setS3ArchiveResult] = useState<{
     bucket: string;
     key: string;
@@ -371,48 +371,11 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
 
   const demandSummary = useMemo(() => summarizeDemand(activeRequests), [activeRequests]);
 
-  const exceptionQueueItems = useMemo(() => {
-    const reqs = mode === "sample" ? sampleRequests : liveRequests;
-    const shs = mode === "sample" ? SAMPLE_SHELTERS : liveShelters;
-    const cls = mode === "sample" ? sampleClaims : liveClaims;
-    const items: Array<{
-      request: ShelterRequest;
-      shelter: Shelter | undefined;
-      pending: PendingNeedChange;
-      currentRequested: number;
-      reserved: number;
-      fulfilled: number;
-      affectedClaims: Claim[];
-    }> = [];
-
-    for (const req of reqs) {
-      const pendingMap = req.pendingNeedChanges ?? {};
-      for (const pending of Object.values(pendingMap)) {
-        if (!pending) continue;
-        const line = req.items.find((l) => l.itemType === pending.itemType);
-        const affectedClaims = cls.filter(
-          (c) =>
-            c.requestId === req.id &&
-            (c.status === "CLAIMED" || c.status === "PICKED_UP") &&
-            c.lines.some((l) => l.itemType === pending.itemType && l.quantity > 0)
-        );
-        items.push({
-          request: req,
-          shelter: shs.find((s) => s.id === req.shelterId),
-          pending,
-          currentRequested: line?.requested ?? 0,
-          reserved: line?.reserved ?? 0,
-          fulfilled: line?.fulfilled ?? 0,
-          affectedClaims,
-        });
-      }
-    }
-
-    return items.sort(
-      (a, b) =>
-        Date.parse(a.pending.requestedAt) - Date.parse(b.pending.requestedAt)
-    );
-  }, [mode, sampleRequests, liveRequests, liveShelters, sampleClaims, liveClaims]);
+  const exceptionQueueItems = useMemo(() => buildExceptionQueue(
+    mode === "sample" ? sampleRequests : liveRequests,
+    mode === "sample" ? SAMPLE_SHELTERS : liveShelters,
+    mode === "sample" ? sampleClaims : liveClaims,
+  ), [mode, sampleRequests, liveRequests, liveShelters, sampleClaims, liveClaims]);
 
   async function postJson(url: string, body: unknown) {
     setSubmitting(true);
@@ -926,6 +889,19 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
     if (response) { delete receiptOperationIds.current[key]; setActionMessage("Receipt recorded as self-reported. Unreceived items remain reserved."); }
   }
 
+  async function handleReconciliation(event: React.FormEvent<HTMLFormElement>, claim: Claim) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const lines = claim.lines.map((line) => ({ itemType: line.itemType, returned: Number(form.get(`${line.itemType}-returned`) || 0), lost: Number(form.get(`${line.itemType}-lost`) || 0) }));
+    const key = JSON.stringify({ reconcile: claim.id, lines });
+    const operationId = receiptOperationIds.current[key] ?? crypto.randomUUID();
+    receiptOperationIds.current[key] = operationId;
+    if (await postJson(`/api/claims/${claim.id}/reconcile`, { operationId, lines })) {
+      delete receiptOperationIds.current[key];
+      setActionMessage("Remaining supplies reconciled. Returned stock is available; lost stock is written off.");
+    }
+  }
+
   async function handleProposeNeedChange(
     requestId: string,
     itemType: ItemType,
@@ -1419,188 +1395,7 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
         {(mode === "sample" || viewerRole === "coordinator") &&
           (activeTab === "exceptions" ||
             (activeTab === "coverage" && exceptionQueueItems.length > 0)) && (
-          <section
-            aria-label="Requests that need attention"
-            className="mb-8 rounded-2xl border border-amber-200/90 bg-white p-5 shadow-xs"
-          >
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-bold tracking-tight text-stone-900">
-                  Requests that need attention
-                </h2>
-                <span
-                  className={`tabular-nums rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                    exceptionQueueItems.length > 0
-                      ? "bg-amber-100 text-amber-950"
-                      : "bg-stone-100 text-stone-600"
-                  }`}
-                >
-                  {exceptionQueueItems.length} unresolved
-                </span>
-              </div>
-              <p className="text-xs text-stone-500">
-                Resolved only when the reduction applies or you explicitly
-                withdraw the proposal.
-              </p>
-            </div>
-
-            {exceptionQueueItems.length === 0 ? (
-              <p className="mt-3 text-xs text-stone-500">
-                There are no changed requests waiting for review.
-              </p>
-            ) : (
-              <div className="mt-4 space-y-4">
-                {exceptionQueueItems.map((ex) => (
-                  <div
-                    key={`${ex.request.id}:${ex.pending.itemType}`}
-                    className="rounded-xl border border-amber-300 bg-amber-50/60 p-4 text-xs"
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div>
-                        <p className="text-sm font-bold text-stone-900">
-                          {ex.shelter?.name ?? ex.request.shelterId} ·{" "}
-                          <span className="capitalize">
-                            {ex.pending.itemType}
-                          </span>
-                        </p>
-                        <p className="mt-0.5 text-stone-600">
-                          Reported:{" "}
-                          {formatDateTime(
-                            ex.pending.requestedAt,
-                            ex.request.timezone
-                          )}{" "}
-                          by {ex.pending.requestedBy}
-                        </p>
-                      </div>
-                      <span className="rounded-full border border-amber-400 bg-amber-100 px-2.5 py-0.5 font-semibold text-amber-950">
-                        Needs Coordinator Action
-                      </span>
-                    </div>
-
-                    <div className="tabular-nums mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                      <div className="rounded-lg bg-white px-2.5 py-2">
-                        <span className="text-stone-500">Current Need</span>
-                        <p className="font-bold text-stone-900">
-                          {ex.currentRequested}
-                        </p>
-                      </div>
-                      <div className="rounded-lg bg-white px-2.5 py-2">
-                        <span className="text-stone-500">Proposed Need</span>
-                        <p className="font-bold text-rose-700">
-                          {ex.pending.proposedRequested}
-                        </p>
-                      </div>
-                      <div className="rounded-lg bg-white px-2.5 py-2">
-                        <span className="text-stone-500">Reserved</span>
-                        <p className="font-bold text-amber-700">
-                          {ex.reserved}
-                        </p>
-                      </div>
-                      <div className="rounded-lg bg-white px-2.5 py-2">
-                        <span className="text-stone-500">Fulfilled</span>
-                        <p className="font-bold text-emerald-700">
-                          {ex.fulfilled}
-                        </p>
-                      </div>
-                    </div>
-
-                    <p className="mt-3 text-amber-950">{ex.pending.reason}</p>
-
-                    {ex.affectedClaims.length > 0 && (
-                      <div className="mt-3 space-y-2">
-                        <p className="font-semibold text-stone-800">
-                          Affected Claims ({ex.affectedClaims.length}):
-                        </p>
-                        {ex.affectedClaims.map((claim) => {
-                          const qty =
-                            claim.lines.find(
-                              (l) => l.itemType === ex.pending.itemType
-                            )?.quantity ?? 0;
-                          return (
-                            <div
-                              key={claim.id}
-                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-200 bg-white px-3 py-2"
-                            >
-                              <div>
-                                <span className="font-semibold text-stone-900">
-                                  {claim.volunteerLabel}
-                                </span>{" "}
-                                · {qty} {ex.pending.itemType} ·{" "}
-                                <span className="font-semibold">
-                                  {deliveryStatusLabel(claim.status)}
-                                </span>
-                                {claim.status === "CLAIMED" ? (
-                                  <p className="mt-0.5 text-[11px] text-stone-600">
-                                    Effect: cancelling releases {qty}{" "}
-                                    {ex.pending.itemType} back to available
-                                    stock and outstanding demand so you can
-                                    retry the reduction.
-                                  </p>
-                                ) : (
-                                  <p className="mt-0.5 text-[11px] text-rose-800">
-                                    Manual coordination required: contact this
-                                    volunteer directly. No automatic
-                                    cancellation, rerouting, or notification was
-                                    sent.
-                                  </p>
-                                )}
-                              </div>
-                              {claim.status === "CLAIMED" && (
-                                <button
-                                  type="button"
-                                  disabled={submitting}
-                                  onClick={() =>
-                                    void handleTransitionClaim(
-                                      claim.id,
-                                      "CANCELLED"
-                                    )
-                                  }
-                                  className={`btn-tactile rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50 ${focusRing}`}
-                                >
-                                  Cancel Claim to Release
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    <div className="mt-3 flex flex-wrap gap-2 border-t border-amber-200/80 pt-3">
-                      <button
-                        type="button"
-                        disabled={submitting}
-                        onClick={() =>
-                          void handleProposeNeedChange(
-                            ex.request.id,
-                            ex.pending.itemType,
-                            String(ex.pending.proposedRequested)
-                          )
-                        }
-                        className={`btn-tactile rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-stone-800 disabled:opacity-50 ${focusRing}`}
-                      >
-                        Retry Proposed Reduction ({ex.currentRequested} →{" "}
-                        {ex.pending.proposedRequested})
-                      </button>
-                      <button
-                        type="button"
-                        disabled={submitting}
-                        onClick={() =>
-                          void handleWithdrawNeedChange(
-                            ex.request.id,
-                            ex.pending.itemType
-                          )
-                        }
-                        className={`btn-tactile rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-800 hover:bg-stone-50 disabled:opacity-50 ${focusRing}`}
-                      >
-                        Withdraw Proposal
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
+          <ExceptionQueue exceptionQueueItems={exceptionQueueItems} submitting={submitting} focusRing={focusRing} formatDateTime={formatDateTime} handleTransitionClaim={handleTransitionClaim} handleProposeNeedChange={handleProposeNeedChange} handleWithdrawNeedChange={handleWithdrawNeedChange} />
         )}
 
         {/* Ranked Shelter Requests */}
@@ -2054,270 +1849,7 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
         </section>
         )}
 
-        {/* Live Claims & Delivery Transitions */}
-        {mode === "live" && activeTab === "runs" && (() => {
-          const activeClaims = liveClaims.filter(
-            (c) => c.status === "CLAIMED" || c.status === "PICKED_UP"
-          );
-          const visibleClaims = showArchivedClaims ? liveClaims : activeClaims;
-          const printedClaim = printClaimId
-            ? liveClaims.find((c) => c.id === printClaimId)
-            : null;
-
-          return (
-          <section aria-label="Live volunteer claims" className="mt-10">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <div>
-                <h2 className="text-lg font-semibold tracking-tight text-stone-900">
-                  {viewerRole === "volunteer"
-                    ? `My Active Runs (${activeClaims.length})`
-                    : `Volunteer Claims & Delivery Status (${activeClaims.length} active)`}
-                </h2>
-                <p className="mt-1 text-xs text-stone-500">
-                  Follow each delivery from reservation to pickup and receipt.
-                </p>
-              </div>
-              {liveClaims.length > activeClaims.length && (
-                <button
-                  type="button"
-                  onClick={() => setShowArchivedClaims((v) => !v)}
-                  className={`no-print btn-tactile rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-50 ${focusRing}`}
-                >
-                  {showArchivedClaims
-                    ? "Hide Completed / Archived"
-                    : `Show Completed / Archived (${liveClaims.length - activeClaims.length})`}
-                </button>
-              )}
-            </div>
-
-            {printedClaim && (
-              <div className="mt-4 rounded-2xl border-2 border-stone-900 bg-white p-5 text-xs shadow-sm">
-                <div className="flex items-center justify-between gap-2 border-b border-stone-200 pb-3">
-                  <div>
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
-                      Blanket Run · Printable Volunteer Run Sheet
-                    </p>
-                    <h3 className="text-base font-bold text-stone-900">
-                      Claim {printedClaim.id}
-                    </h3>
-                  </div>
-                  <div className="no-print flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => window.print()}
-                      className="rounded-lg bg-stone-900 px-3 py-1.5 font-semibold text-white"
-                    >
-                      Print
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPrintClaimId(null)}
-                      className="rounded-lg border border-stone-300 px-3 py-1.5 font-semibold text-stone-700"
-                    >
-                      Close
-                    </button>
-                  </div>
-                </div>
-                <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                  <p>
-                    <strong>Pickup Point:</strong>{" "}
-                    {livePoints.find((p) => p.id === printedClaim.collectionPointId)
-                      ?.name ?? printedClaim.collectionPointId}
-                  </p>
-                  <p>
-                    <strong>Deliver To:</strong>{" "}
-                    {liveShelters.find((s) => s.id === printedClaim.shelterId)
-                      ?.name ?? printedClaim.shelterId}{" "}
-                    (
-                    {liveShelters.find((s) => s.id === printedClaim.shelterId)
-                      ?.areaLabel ?? ""}
-                    )
-                  </p>
-                  <p>
-                    <strong>Volunteer:</strong> {printedClaim.volunteerLabel}
-                  </p>
-                  <p>
-                    <strong>Status:</strong> {printedClaim.status}
-                  </p>
-                </div>
-                <p className="tabular-nums mt-3 rounded-lg bg-stone-50 p-2.5 font-semibold text-stone-900">
-                  Items:{" "}
-                  {printedClaim.lines
-                    .map((l) => `${l.quantity} ${l.itemType}`)
-                    .join(" · ")}
-                </p>
-              </div>
-            )}
-
-            {visibleClaims.length === 0 ? (
-              <div className="mt-3 rounded-2xl border border-dashed border-stone-300 bg-white p-5 text-xs text-stone-600">
-                No active claims recorded in DynamoDB yet. Use{" "}
-                <strong>Reserve Pickup</strong> on an active request above.
-              </div>
-            ) : (
-              <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                {visibleClaims.map((claim) => {
-                  const shelterName =
-                    liveShelters.find((s) => s.id === claim.shelterId)?.name ??
-                    claim.shelterId;
-                  const pointName =
-                    livePoints.find((p) => p.id === claim.collectionPointId)
-                      ?.name ?? claim.collectionPointId;
-                  const claimRequest = liveRequests.find(
-                    (r) => r.id === claim.requestId
-                  );
-                  const affectedPending = claim.lines
-                    .map((l) => claimRequest?.pendingNeedChanges?.[l.itemType])
-                    .filter((p): p is NonNullable<typeof p> => Boolean(p));
-                  return (
-                    <div
-                      key={claim.id}
-                      className="rounded-2xl border border-stone-200 bg-white p-4 text-xs shadow-xs"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-stone-900">
-                          {claim.volunteerLabel}
-                        </span>
-                        <span
-                          className={`rounded-full px-2.5 py-0.5 font-semibold ${
-                            claim.status === "DELIVERED"
-                              ? "bg-emerald-100 text-emerald-900"
-                              : claim.status === "CANCELLED"
-                                ? "bg-stone-200 text-stone-700"
-                                : "bg-amber-100 text-amber-900"
-                          }`}
-                        >
-                          {deliveryStatusLabel(claim.status)}
-                        </span>
-                      </div>
-                      <p className="mt-1 text-stone-600">
-                        {pointName} → {shelterName}
-                      </p>
-                      <p className="tabular-nums mt-1 font-semibold text-stone-900">
-                        {claim.lines
-                          .map((l) => `${l.quantity} ${l.itemType}`)
-                          .join(" · ")}
-                      </p>
-                      {claim.deliveryAcknowledgement && (
-                        <p className="mt-1 text-emerald-900">
-                          Acknowledged by{" "}
-                          <strong>{claim.deliveryAcknowledgement.acknowledgedByLabel}</strong>{" "}
-                          (self-reported at{" "}
-                          {new Date(claim.deliveryAcknowledgement.recordedAt).toLocaleString()})
-                        </p>
-                      )}
-                      {claim.receipt && (
-                        <p className="mt-1 text-stone-600">Full delivery self-reported by {claim.receipt.recordedBy} at {new Date(claim.receipt.recordedAt).toLocaleString()}.</p>
-                      )}
-                      {claim.receivedQuantities && <p className="mt-1 text-stone-700">Self-reported received: {Object.entries(claim.receivedQuantities).map(([item, quantity]) => `${quantity} ${item}`).join(" · ")}. Remaining quantities stay reserved.</p>}
-                      {claim.receiptHistory?.map(receipt => <p key={receipt.operationId} className="mt-1 text-stone-700">{new Date(receipt.at).toLocaleString()}: self-reported {receipt.lines.filter(line => line.quantity > 0).map(line => `${line.quantity} ${line.itemType}`).join(", ")}{receipt.discrepancy ? ` — ${receipt.discrepancy}` : ""}</p>)}
-                      {claim.reconciliation && <p className="mt-1 text-stone-700">Reconciled {new Date(claim.reconciliation.at).toLocaleString()}: {claim.reconciliation.lines.map(line => `${line.itemType}: ${line.returned} returned, ${line.lost} written off`).join(" · ")}</p>}
-                      {viewerRole === "coordinator" && claim.status === "PICKED_UP" && <form className="mt-3 grid gap-2" onSubmit={(event) => void handlePartialReceipt(event, claim)}>
-                        <p className="font-semibold">Record partial receipt (self-reported)</p>
-                        {claim.lines.map(line => <label key={line.itemType}>Received {line.itemType} (remaining {line.quantity - (claim.receivedQuantities?.[line.itemType] ?? 0)}) <input className="ml-2 w-20 rounded border p-1" type="number" name={line.itemType} min={0} max={line.quantity - (claim.receivedQuantities?.[line.itemType] ?? 0)} defaultValue={0} /></label>)}
-                        <label>Discrepancy note <input className="ml-2 rounded border p-1" name="discrepancy" maxLength={300} placeholder="Optional" /></label>
-                        <button disabled={submitting} className="rounded border px-2 py-1" type="submit">Save receipt</button>
-                      </form>}
-                      {viewerRole === "coordinator" && claim.status === "PICKED_UP" && <form className="mt-3 grid gap-2" onSubmit={async event => {
-                        event.preventDefault();
-                        const form = new FormData(event.currentTarget);
-                        const lines = claim.lines.map(line => ({ itemType: line.itemType, returned: Number(form.get(`${line.itemType}-returned`) || 0), lost: Number(form.get(`${line.itemType}-lost`) || 0) }));
-                        const key = JSON.stringify({ reconcile: claim.id, lines });
-                        const operationId = receiptOperationIds.current[key] ?? crypto.randomUUID();
-                        receiptOperationIds.current[key] = operationId;
-                        if (await postJson(`/api/claims/${claim.id}/reconcile`, { operationId, lines })) { delete receiptOperationIds.current[key]; setActionMessage("Remaining supplies reconciled. Returned stock is available; lost stock is written off."); }
-                      }}>
-                        <p className="font-semibold">Reconcile all remaining supplies</p>
-                        {claim.lines.map(line => <div key={line.itemType}>{line.itemType}: {line.quantity - (claim.receivedQuantities?.[line.itemType] ?? 0)} remaining <label>Returned <input className="w-16 rounded border p-1" type="number" min={0} name={`${line.itemType}-returned`} defaultValue={0} /></label> <label>Lost <input className="w-16 rounded border p-1" type="number" min={0} name={`${line.itemType}-lost`} defaultValue={0} /></label></div>)}
-                        <button disabled={submitting} className="rounded border px-2 py-1" type="submit">Confirm reconciliation</button>
-                      </form>}
-                      {affectedPending.length > 0 &&
-                        (claim.status === "CLAIMED" ||
-                          claim.status === "PICKED_UP") && (
-                          <div
-                            role="alert"
-                            className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-950"
-                          >
-                            {claim.status === "PICKED_UP"
-                              ? "Coordinator review needed: manual coordination with the volunteer is required (no automatic cancellation or notification sent)."
-                              : "Coordinator review needed: cancel this CLAIMED pickup to release its reservation if the lower need applies."}
-                          </div>
-                        )}
-                      <div className="mt-3 flex flex-wrap gap-2">
-                        {claim.status === "CLAIMED" && (
-                          <>
-                            <button
-                              type="button"
-                              disabled={submitting}
-                              onClick={() =>
-                                void handleTransitionClaim(
-                                  claim.id,
-                                  "PICKED_UP"
-                                )
-                              }
-                              className={`btn-tactile rounded-xl bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-stone-800 disabled:opacity-50 ${focusRing}`}
-                            >
-                              Mark Picked Up
-                            </button>
-                            <button
-                              type="button"
-                              disabled={submitting}
-                              onClick={() =>
-                                void handleTransitionClaim(
-                                  claim.id,
-                                  "CANCELLED"
-                                )
-                              }
-                              className={`btn-tactile rounded-xl border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50 ${focusRing}`}
-                            >
-                              Cancel Claim
-                            </button>
-                          </>
-                        )}
-                        {claim.status === "PICKED_UP" && !claim.receivedQuantities && (
-                          <div className="flex flex-wrap items-center gap-2">
-                            <input
-                              type="text"
-                              maxLength={80}
-                              aria-label="Recipient acknowledgement name or role"
-                              placeholder="Shelter recipient (optional)"
-                              value={ackLabelByClaim[claim.id] ?? ""}
-                              onChange={(e) =>
-                                setAckLabelByClaim((prev) => ({
-                                  ...prev,
-                                  [claim.id]: e.target.value,
-                                }))
-                              }
-                              className={`rounded-xl border border-stone-300 px-2.5 py-1.5 text-xs ${focusRing}`}
-                            />
-                            <button
-                              type="button"
-                              disabled={submitting}
-                              onClick={() =>
-                                void handleTransitionClaim(claim.id, "DELIVERED")
-                              }
-                              className={`btn-tactile rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 ${focusRing}`}
-                            >
-                              Record full delivery (self-reported)
-                            </button>
-                          </div>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setPrintClaimId(claim.id)}
-                          className={`no-print btn-tactile rounded-xl border border-stone-300 bg-stone-50 px-2.5 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100 ${focusRing}`}
-                        >
-                          Run Sheet
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-          );
-        })()}
+        {mode === "live" && activeTab === "runs" && <LiveDeliveries liveClaims={liveClaims} livePoints={livePoints} liveShelters={liveShelters} liveRequests={liveRequests} viewerRole={viewerRole} submitting={submitting} focusRing={focusRing} ackLabelByClaim={ackLabelByClaim} setAckLabelByClaim={setAckLabelByClaim} handleTransitionClaim={handleTransitionClaim} handlePartialReceipt={handlePartialReceipt} handleReconciliation={handleReconciliation} />}
 
         {/* Live Accounting Invariant Audit & Protected Audit Log */}
         {activeTab === "audit" && (
