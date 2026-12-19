@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  isRequestStale,
   rankTonightsCoverage,
   summarizeDemand,
 } from "@/lib/coverage";
@@ -41,6 +42,7 @@ import { ManageWorkspace } from "./ManageWorkspace";
 import { CollectionPoints } from "./CollectionPoints";
 import { PracticeDeliveries } from "./PracticeDeliveries";
 import { ExceptionQueue } from "./ExceptionQueue";
+import { NeedsAttentionWorkspace } from "./NeedsAttentionWorkspace";
 import { LiveDeliveries } from "./LiveDeliveries";
 import { RankedRequests } from "./RankedRequests";
 import { AuditView } from "./AuditView";
@@ -123,11 +125,14 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
 
 
   // Sample mode state
+  const [samplePoints, setSamplePoints] =
+    useState<CollectionPoint[]>(SAMPLE_COLLECTION_POINTS);
   const [sampleRequests, setSampleRequests] =
     useState<ShelterRequest[]>(SAMPLE_REQUESTS);
   const [sampleInventory, setSampleInventory] =
     useState<InventoryRecord[]>(SAMPLE_INVENTORY);
   const [sampleClaims, setSampleClaims] = useState<Claim[]>(SAMPLE_CLAIMS);
+  const [sampleResolvedEvents, setSampleResolvedEvents] = useState<AuditEventView[]>([]);
 
   const addTrace = useCallback(
     (entry: Omit<OperationTraceEntry, "id" | "at">) => {
@@ -293,7 +298,7 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
   }, [mode, fetchLiveDashboard]);
 
   const activeCollectionPoints =
-    mode === "sample" ? SAMPLE_COLLECTION_POINTS : livePoints;
+    mode === "sample" ? samplePoints : livePoints;
   const activeInventory =
     mode === "sample" ? sampleInventory : liveInventory;
   const activeShelters = mode === "sample" ? SAMPLE_SHELTERS : liveShelters;
@@ -352,6 +357,28 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
     mode === "sample" ? sampleClaims : liveClaims,
   ), [mode, sampleRequests, liveRequests, liveShelters, sampleClaims, liveClaims]);
 
+  const staleAttentionCount = useMemo(
+    () =>
+      activeRequests.filter(
+        (req) =>
+          req.items.some((line) => line.requested - line.reserved - line.fulfilled > 0) &&
+          isRequestStale(req.lastConfirmedAt, referenceNow).isStale,
+      ).length,
+    [activeRequests, referenceNow],
+  );
+
+  const resolvedAttentionEvents = useMemo(
+    () =>
+      (mode === "sample" ? sampleResolvedEvents : auditEvents).filter((event) =>
+        [
+          "REQUEST_RECONFIRMED",
+          "REQUEST_QUANTITY_UPDATED",
+          "NEED_CHANGE_WITHDRAWN",
+        ].includes(event.action),
+      ),
+    [mode, sampleResolvedEvents, auditEvents],
+  );
+
   async function postJson(url: string, body: unknown) {
     setSubmitting(true);
     setLiveError(null);
@@ -397,6 +424,9 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
 
   async function handleReconfirm(requestId: string) {
     if (mode === "sample") {
+      const targetReq = sampleRequests.find((req) => req.id === requestId);
+      const shelterName =
+        SAMPLE_SHELTERS.find((s) => s.id === targetReq?.shelterId)?.name ?? requestId;
       setSampleRequests((prev) =>
         prev.map((req) =>
           req.id === requestId
@@ -409,6 +439,16 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
             : req
         )
       );
+      setSampleResolvedEvents((prev) => [
+        {
+          at: SAMPLE_NOW_ISO,
+          actor: "Coordinator Demo (In-Memory)",
+          action: "REQUEST_RECONFIRMED",
+          detail: `Reconfirmed active need for ${shelterName}`,
+        },
+        ...prev,
+      ]);
+      setActionMessage(`Sample sandbox: reconfirmed ${shelterName}.`);
       return;
     }
 
@@ -614,9 +654,11 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
   }
 
   function handleResetSample() {
+    setSamplePoints(SAMPLE_COLLECTION_POINTS);
     setSampleRequests(SAMPLE_REQUESTS);
     setSampleInventory(SAMPLE_INVENTORY);
     setSampleClaims(SAMPLE_CLAIMS);
+    setSampleResolvedEvents([]);
     setLiveError(null);
     setActionMessage("Sample sandbox reset to initial fictional scenario.");
     addTrace({
@@ -626,6 +668,256 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
       summary: "Reset in-memory fictional scenario",
       durationMs: 4,
     });
+  }
+
+  async function handleCreatePoint(input: {
+    name: string;
+    areaLabel: string;
+  }): Promise<boolean> {
+    if (mode === "sample") {
+      const id = `cp-sample-${Date.now()}`;
+      setSamplePoints((prev) => [
+        ...prev,
+        {
+          id,
+          name: input.name,
+          areaLabel: input.areaLabel,
+          isSample: true,
+          createdAt: SAMPLE_NOW_ISO,
+        },
+      ]);
+      setSampleResolvedEvents((prev) => [
+        {
+          at: SAMPLE_NOW_ISO,
+          actor: "Coordinator Demo (Sample)",
+          action: "COLLECTION_POINT_CREATED",
+          detail: `Added ${input.name} (${input.areaLabel})`,
+        },
+        ...prev,
+      ]);
+      setActionMessage(`Sample sandbox: added collection point "${input.name}".`);
+      return true;
+    }
+
+    const res = await postJson("/api/collection-points", input);
+    if (res?.collectionPoint) {
+      setActionMessage(`Added collection point "${input.name}".`);
+      return true;
+    }
+    return false;
+  }
+
+  async function handleAddStock(input: {
+    collectionPointId: string;
+    itemType: ItemType;
+    quantityDelta: number;
+    conditionNote?: string;
+  }): Promise<boolean> {
+    if (mode === "sample") {
+      const pointName =
+        samplePoints.find((p) => p.id === input.collectionPointId)?.name ??
+        input.collectionPointId;
+      setSampleInventory((prev) => {
+        const exists = prev.some(
+          (r) =>
+            r.collectionPointId === input.collectionPointId &&
+            r.itemType === input.itemType,
+        );
+        if (!exists) {
+          return [
+            ...prev,
+            {
+              collectionPointId: input.collectionPointId,
+              itemType: input.itemType,
+              totalReceived: input.quantityDelta,
+              available: input.quantityDelta,
+              reserved: 0,
+              delivered: 0,
+              writtenOff: 0,
+              conditionNote: input.conditionNote,
+              updatedAt: SAMPLE_NOW_ISO,
+            },
+          ];
+        }
+        return prev.map((r) =>
+          r.collectionPointId === input.collectionPointId &&
+          r.itemType === input.itemType
+            ? {
+                ...r,
+                totalReceived: r.totalReceived + input.quantityDelta,
+                available: r.available + input.quantityDelta,
+                conditionNote: input.conditionNote ?? r.conditionNote,
+                updatedAt: SAMPLE_NOW_ISO,
+              }
+            : r,
+        );
+      });
+      setSampleResolvedEvents((prev) => [
+        {
+          at: SAMPLE_NOW_ISO,
+          actor: "Coordinator Demo (Sample)",
+          action: "INVENTORY_ADDED",
+          detail: `Added ${input.quantityDelta} ${input.itemType} at ${pointName}`,
+        },
+        ...prev,
+      ]);
+      setActionMessage(
+        `Sample sandbox: added ${input.quantityDelta} ${input.itemType} to ${pointName}.`,
+      );
+      return true;
+    }
+
+    const res = await postJson("/api/inventory", input);
+    if (res?.inventory) {
+      setActionMessage(`Added ${input.quantityDelta} ${input.itemType} to stock.`);
+      return true;
+    }
+    return false;
+  }
+
+  async function handleWriteOffStock(input: {
+    collectionPointId: string;
+    itemType: ItemType;
+    quantity: number;
+    reason: string;
+  }): Promise<boolean> {
+    if (mode === "sample") {
+      const pointName =
+        samplePoints.find((p) => p.id === input.collectionPointId)?.name ??
+        input.collectionPointId;
+      const target = sampleInventory.find(
+        (r) =>
+          r.collectionPointId === input.collectionPointId &&
+          r.itemType === input.itemType,
+      );
+      if (!target || target.available < input.quantity) {
+        setLiveError(
+          `Cannot write off ${input.quantity} ${input.itemType}; only ${target?.available ?? 0} available.`,
+        );
+        return false;
+      }
+      setSampleInventory((prev) =>
+        prev.map((r) =>
+          r.collectionPointId === input.collectionPointId &&
+          r.itemType === input.itemType
+            ? {
+                ...r,
+                available: r.available - input.quantity,
+                writtenOff: (r.writtenOff ?? 0) + input.quantity,
+                updatedAt: SAMPLE_NOW_ISO,
+              }
+            : r,
+        ),
+      );
+      setSampleResolvedEvents((prev) => [
+        {
+          at: SAMPLE_NOW_ISO,
+          actor: "Coordinator Demo (Sample)",
+          action: "INVENTORY_WRITTEN_OFF",
+          detail: `Wrote off ${input.quantity} ${input.itemType} at ${pointName} (${input.reason})`,
+        },
+        ...prev,
+      ]);
+      setActionMessage(
+        `Sample sandbox: wrote off ${input.quantity} ${input.itemType} at ${pointName}.`,
+      );
+      return true;
+    }
+
+    const res = await postJson("/api/inventory/write-off", input);
+    if (res?.inventory) {
+      setActionMessage(`Wrote off ${input.quantity} ${input.itemType} from stock.`);
+      return true;
+    }
+    return false;
+  }
+
+  async function handleTransferStock(input: {
+    fromPointId: string;
+    toPointId: string;
+    itemType: ItemType;
+    quantity: number;
+  }): Promise<boolean> {
+    if (mode !== "sample") {
+      setLiveError(
+        "Live backend does not expose an atomic cross-point transfer endpoint yet.",
+      );
+      return false;
+    }
+    const source = sampleInventory.find(
+      (r) =>
+        r.collectionPointId === input.fromPointId &&
+        r.itemType === input.itemType,
+    );
+    if (!source || source.available < input.quantity) {
+      setLiveError(
+        `Cannot transfer ${input.quantity} ${input.itemType}; only ${source?.available ?? 0} available at source.`,
+      );
+      return false;
+    }
+    const fromName =
+      samplePoints.find((p) => p.id === input.fromPointId)?.name ?? input.fromPointId;
+    const toName =
+      samplePoints.find((p) => p.id === input.toPointId)?.name ?? input.toPointId;
+
+    setSampleInventory((prev) => {
+      const updated = prev.map((r) => {
+        if (
+          r.collectionPointId === input.fromPointId &&
+          r.itemType === input.itemType
+        ) {
+          return {
+            ...r,
+            totalReceived: r.totalReceived - input.quantity,
+            available: r.available - input.quantity,
+            updatedAt: SAMPLE_NOW_ISO,
+          };
+        }
+        if (
+          r.collectionPointId === input.toPointId &&
+          r.itemType === input.itemType
+        ) {
+          return {
+            ...r,
+            totalReceived: r.totalReceived + input.quantity,
+            available: r.available + input.quantity,
+            updatedAt: SAMPLE_NOW_ISO,
+          };
+        }
+        return r;
+      });
+      const destExists = prev.some(
+        (r) =>
+          r.collectionPointId === input.toPointId &&
+          r.itemType === input.itemType,
+      );
+      if (!destExists) {
+        updated.push({
+          collectionPointId: input.toPointId,
+          itemType: input.itemType,
+          totalReceived: input.quantity,
+          available: input.quantity,
+          reserved: 0,
+          delivered: 0,
+          writtenOff: 0,
+          updatedAt: SAMPLE_NOW_ISO,
+        });
+      }
+      return updated;
+    });
+    setSampleResolvedEvents((prev) => [
+      {
+        at: SAMPLE_NOW_ISO,
+        actor: "Coordinator Demo (Sample)",
+        action: "INVENTORY_TRANSFERRED",
+        detail: `Transferred ${input.quantity} ${input.itemType} from ${fromName} to ${toName}`,
+      },
+      ...prev,
+    ]);
+    setActionMessage(
+      `Sample sandbox: transferred ${input.quantity} ${input.itemType} from ${fromName} to ${toName}.`,
+    );
+    return true;
   }
 
   async function handleSeedLiveDemo() {
@@ -904,6 +1196,15 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
           })
         );
         setActionMessage(`Sample sandbox: updated ${itemType} need to ${proposedRequested}.`);
+        setSampleResolvedEvents((prev) => [
+          {
+            at: SAMPLE_NOW_ISO,
+            actor: "Coordinator Demo (Sample)",
+            action: "REQUEST_QUANTITY_UPDATED",
+            detail: `Updated ${itemType} from ${line.requested} to ${proposedRequested}`,
+          },
+          ...prev,
+        ]);
       } else {
         const hasPickedUpClaim = sampleClaims.some(
           (c) =>
@@ -968,6 +1269,15 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
         })
       );
       setActionMessage(`Sample sandbox: withdrew proposed ${itemType} change without altering stock.`);
+      setSampleResolvedEvents((prev) => [
+        {
+          at: SAMPLE_NOW_ISO,
+          actor: "Coordinator Demo (Sample)",
+          action: "NEED_CHANGE_WITHDRAWN",
+          detail: `Withdrew proposed ${itemType} change without altering stock`,
+        },
+        ...prev,
+      ]);
       return;
     }
 
@@ -1177,14 +1487,14 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
             counts={{
               coverage: rankedItems.length,
               runs: mode === "sample" ? sampleClaims.length : liveClaims.length,
-              exceptions: exceptionQueueItems.length,
+              exceptions: exceptionQueueItems.length + staleAttentionCount,
               points: activeCollectionPoints.length,
               audit: auditEvents.length,
             }}
           />
           <div className="min-w-0 flex-1">
-        {/* Data Source Context Notice (displayed compactly inside TonightsNeedsOverview on the coverage tab) */}
-        {activeTab !== "coverage" && (mode === "sample" ? (
+        {/* Data Source Context Notice (compact header on redesigned tabs) */}
+        {activeTab !== "coverage" && activeTab !== "runs" && activeTab !== "exceptions" && activeTab !== "points" && (mode === "sample" ? (
           <div
             role="status"
             className="mb-6 rounded-2xl border border-amber-300/90 bg-amber-50/90 p-4 text-sm text-amber-950"
@@ -1372,11 +1682,28 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
             focusRing={focusRing}
             onOpenCollectionPoints={() => navigateTo("points")}
           />
-        ) : (
+        ) : activeTab !== "runs" && activeTab !== "exceptions" && activeTab !== "points" ? (
           <WorkspaceHeader section={activeTab} />
-        )}
+        ) : null}
 
-        {activeTab === "points" && <CollectionPoints points={activeCollectionPoints} inventory={activeInventory} canAdd={mode === "live" && viewerRole === "coordinator"} onAdd={() => navigateTo("manage")} />}
+        {activeTab === "points" && (
+          <CollectionPoints
+            mode={mode}
+            points={activeCollectionPoints}
+            inventory={activeInventory}
+            claims={mode === "sample" ? sampleClaims : liveClaims}
+            auditEvents={mode === "sample" ? sampleResolvedEvents : auditEvents}
+            canAdd={mode === "live" && viewerRole === "coordinator"}
+            submitting={submitting}
+            focusRing={focusRing}
+            onAdd={() => navigateTo("manage")}
+            onCreatePoint={handleCreatePoint}
+            onAddStock={handleAddStock}
+            onWriteOffStock={handleWriteOffStock}
+            onTransferStock={handleTransferStock}
+            onOpenTonightsNeeds={() => navigateTo("coverage")}
+          />
+        )}
 
         {mode === "live" && viewerRole === "coordinator" && (
           <div hidden={activeTab !== "manage"}>
@@ -1386,9 +1713,29 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
 
         {/* Requests that need attention (Live & Interactive Sample Sandbox) */}
         {(mode === "sample" || viewerRole === "coordinator") &&
-          (activeTab === "exceptions" ||
-            (activeTab === "coverage" && exceptionQueueItems.length > 0)) && (
-          <div className={activeTab === "coverage" ? "mt-3.5" : ""}>
+          activeTab === "exceptions" && (
+          <NeedsAttentionWorkspace
+            mode={mode}
+            requests={activeRequests}
+            shelters={activeShelters}
+            inventory={activeInventory}
+            exceptionQueueItems={exceptionQueueItems}
+            resolvedEvents={resolvedAttentionEvents}
+            referenceNow={referenceNow}
+            submitting={submitting}
+            focusRing={focusRing}
+            formatDateTime={formatDateTime}
+            handleReconfirm={handleReconfirm}
+            handleTransitionClaim={handleTransitionClaim}
+            handleProposeNeedChange={handleProposeNeedChange}
+            handleWithdrawNeedChange={handleWithdrawNeedChange}
+            onOpenAllocationPlan={() => navigateTo("coverage")}
+          />
+        )}
+
+        {(mode === "sample" || viewerRole === "coordinator") &&
+          activeTab === "coverage" && exceptionQueueItems.length > 0 && (
+          <div className="mt-3.5">
             <ExceptionQueue exceptionQueueItems={exceptionQueueItems} submitting={submitting} focusRing={focusRing} formatDateTime={formatDateTime} handleTransitionClaim={handleTransitionClaim} handleProposeNeedChange={handleProposeNeedChange} handleWithdrawNeedChange={handleWithdrawNeedChange} />
           </div>
         )}
@@ -1398,14 +1745,48 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
         <RankedRequests rankedItems={rankedItems} mode={mode} liveLoading={liveLoading} viewerRole={viewerRole} viewerSubject={viewerSubject} submitting={submitting} snapshotRecent={snapshotRecent} referenceNow={referenceNow} activeCollectionPoints={activeCollectionPoints} activeInventory={activeInventory} focusRing={focusRing} handleReconfirm={handleReconfirm} handleClaimCoverage={handleClaimCoverage} handleProposeNeedChange={handleProposeNeedChange} />
         </div>
 
-        {mode === "live" && activeTab === "runs" && <LiveDeliveries liveClaims={liveClaims} livePoints={livePoints} liveShelters={liveShelters} liveRequests={liveRequests} viewerRole={viewerRole} submitting={submitting} focusRing={focusRing} ackLabelByClaim={ackLabelByClaim} setAckLabelByClaim={setAckLabelByClaim} handleTransitionClaim={handleTransitionClaim} handlePartialReceipt={handlePartialReceipt} handleReconciliation={handleReconciliation} />}
+        {mode === "live" && activeTab === "runs" && (
+          <LiveDeliveries
+            liveClaims={liveClaims}
+            livePoints={livePoints}
+            liveShelters={liveShelters}
+            liveRequests={liveRequests}
+            liveInventory={liveInventory}
+            referenceNow={referenceNow}
+            snapshotRecent={snapshotRecent}
+            viewerRole={viewerRole}
+            viewerSubject={viewerSubject}
+            submitting={submitting}
+            focusRing={focusRing}
+            ackLabelByClaim={ackLabelByClaim}
+            setAckLabelByClaim={setAckLabelByClaim}
+            handleTransitionClaim={handleTransitionClaim}
+            handleClaimCoverage={handleClaimCoverage}
+            handlePartialReceipt={handlePartialReceipt}
+            handleReconciliation={handleReconciliation}
+            onOpenTonightsNeeds={() => navigateTo("coverage")}
+          />
+        )}
 
         {/* Live Accounting Invariant Audit & Protected Audit Log */}
         {activeTab === "audit" && (
           <AuditView mode={mode} viewerRole={viewerRole} submitting={submitting} focusRing={focusRing} health={health} activeCollectionPoints={activeCollectionPoints} activeInventory={activeInventory} activeShelters={activeShelters} activeRequests={activeRequests} s3ArchiveHistory={s3ArchiveHistory} auditEvents={auditEvents} handleEscalateStale={handleEscalateStale} fetchS3ArchiveHistory={fetchS3ArchiveHistory} />
         )}
 
-        {mode === "sample" && activeTab === "runs" && <PracticeDeliveries claims={sampleClaims} onTransition={(id, status) => void handleTransitionClaim(id, status)} />}
+        {mode === "sample" && activeTab === "runs" && (
+          <PracticeDeliveries
+            claims={sampleClaims}
+            points={activeCollectionPoints}
+            shelters={activeShelters}
+            requests={sampleRequests}
+            inventory={sampleInventory}
+            referenceNow={referenceNow}
+            focusRing={focusRing}
+            onTransition={(id, status) => void handleTransitionClaim(id, status)}
+            onClaimCoverage={handleClaimCoverage}
+            onOpenTonightsNeeds={() => navigateTo("coverage")}
+          />
+        )}
           </div>
 
           {activeTab === "audit" && <div className="w-full shrink-0 lg:w-80">

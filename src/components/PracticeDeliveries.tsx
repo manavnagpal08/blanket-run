@@ -1,81 +1,66 @@
-import { deliveryStatusLabel } from "@/lib/delivery-labels";
-import type { Claim, ClaimStatus } from "@/lib/types";
+"use client";
+
+import { useState } from "react";
+import type {
+  Claim,
+  ClaimLine,
+  ClaimStatus,
+  CollectionPoint,
+  InventoryRecord,
+  Shelter,
+  ShelterRequest,
+} from "@/lib/types";
+import { DeliveriesWorkspace } from "./DeliveriesWorkspace";
 
 export function PracticeDeliveries({
   claims,
+  points = [],
+  shelters = [],
+  requests = [],
+  inventory = [],
+  referenceNow,
+  focusRing = "",
   onTransition,
+  onClaimCoverage,
+  onOpenTonightsNeeds,
 }: {
   claims: Claim[];
+  points?: CollectionPoint[];
+  shelters?: Shelter[];
+  requests?: ShelterRequest[];
+  inventory?: InventoryRecord[];
+  referenceNow?: Date;
+  focusRing?: string;
   onTransition: (id: string, status: Exclude<ClaimStatus, "CLAIMED">) => void;
+  onClaimCoverage?: (input: {
+    collectionPointId: string;
+    shelterId: string;
+    requestId: string;
+    lines: ClaimLine[];
+  }) => Promise<void>;
+  onOpenTonightsNeeds?: () => void;
 }) {
+  const [ackLabelByClaim, setAckLabelByClaim] = useState<Record<string, string>>({});
+
   return (
-    <section aria-label="Practice deliveries" className="space-y-4">
-      <div>
-        <h2 className="text-lg font-semibold text-stone-900">
-          Practice deliveries ({claims.length})
-        </h2>
-        <p className="mt-1 text-sm text-stone-600">
-          Try pickup, delivery, and cancellation with example information. Your
-          changes are not saved.
-        </p>
-      </div>
-      {claims.length === 0 ? (
-        <p className="rounded-xl bg-white p-4 text-sm text-stone-600">
-          No practice deliveries yet. Choose a shelter request to try one.
-        </p>
-      ) : (
-        <div className="grid gap-3 sm:grid-cols-2">
-          {claims.map((claim) => (
-            <article
-              key={claim.id}
-              className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="font-semibold text-stone-900">
-                  {claim.volunteerLabel}
-                </h3>
-                <span className="rounded-full bg-stone-100 px-3 py-1 text-xs font-medium text-stone-700">
-                  {deliveryStatusLabel(claim.status)}
-                </span>
-              </div>
-              <p className="mt-2 text-sm text-stone-700">
-                {claim.lines
-                  .map((line) => `${line.quantity} ${line.itemType}`)
-                  .join(" · ")}
-              </p>
-              <div className="mt-3 flex flex-wrap gap-2">
-                {claim.status === "CLAIMED" && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => onTransition(claim.id, "PICKED_UP")}
-                      className="rounded-xl bg-emerald-900 px-3 py-2 text-sm font-semibold text-white focus-visible:outline-2 focus-visible:outline-offset-2"
-                    >
-                      Mark picked up
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onTransition(claim.id, "CANCELLED")}
-                      className="rounded-xl border border-stone-300 px-3 py-2 text-sm font-semibold text-stone-800 focus-visible:outline-2 focus-visible:outline-offset-2"
-                    >
-                      Cancel pickup
-                    </button>
-                  </>
-                )}
-                {claim.status === "PICKED_UP" && (
-                  <button
-                    type="button"
-                    onClick={() => onTransition(claim.id, "DELIVERED")}
-                    className="rounded-xl bg-emerald-900 px-3 py-2 text-sm font-semibold text-white focus-visible:outline-2 focus-visible:outline-offset-2"
-                  >
-                    Record delivery
-                  </button>
-                )}
-              </div>
-            </article>
-          ))}
-        </div>
-      )}
-    </section>
+    <DeliveriesWorkspace
+      mode="sample"
+      claims={claims}
+      points={points}
+      shelters={shelters}
+      requests={requests}
+      inventory={inventory}
+      referenceNow={referenceNow}
+      viewerRole="coordinator"
+      submitting={false}
+      focusRing={focusRing}
+      ackLabelByClaim={ackLabelByClaim}
+      setAckLabelByClaim={setAckLabelByClaim}
+      handleTransitionClaim={async (id, status) => {
+        onTransition(id, status);
+      }}
+      handleClaimCoverage={onClaimCoverage}
+      onOpenTonightsNeeds={onOpenTonightsNeeds}
+    />
   );
 }
