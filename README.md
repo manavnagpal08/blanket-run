@@ -1,7 +1,7 @@
 # RELAY — The Blanket Run
 
 **Connecting donated winter supplies with the people who need them.**
-LINK - [https://blanket-run-1gobed.amplify.app/](url)
+[Try RELAY – The Blanket Run](https://blanket-run-1gobed.amplify.app/)
 
 [Try the app](https://blanket-run-1gobed.amplify.app/) · [Demo script](DEMO_SCRIPT.md) · [Submission writeup](SUBMISSION_WRITEUP.md) · [Production review](PRODUCTION_REVIEW.md)
 
