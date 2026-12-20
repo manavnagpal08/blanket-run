@@ -91,7 +91,7 @@ export async function POST(request: Request) {
         shelterId: shCedar.id,
         priority: "urgent",
         neededBy: new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString(),
-        timezone: "America/New_York",
+        timezone: "Asia/Kolkata",
         items: [
           { itemType: "blankets", requested: 20 },
           { itemType: "jackets", requested: 10 },
@@ -125,10 +125,34 @@ export async function POST(request: Request) {
         shelterId: shRiver.id,
         priority: "urgent",
         neededBy: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
-        timezone: "America/New_York",
+        timezone: "Asia/Kolkata",
         items: [
           { itemType: "blankets", requested: 14 },
           { itemType: "jackets", requested: 6 },
+        ],
+        actor: user.email,
+        orgId: user.orgId,
+      },
+      tableName
+    );
+
+    const shElm = await createShelter(
+      {
+        name: "Elm Park Family Refuge (Fictional Demo)",
+        areaLabel: "West Ward · Fictional Demo",
+        orgId: user.orgId,
+      },
+      tableName
+    );
+    await createShelterRequest(
+      {
+        shelterId: shElm.id,
+        priority: "normal",
+        neededBy: new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString(),
+        timezone: "Asia/Kolkata",
+        items: [
+          { itemType: "blankets", requested: 10 },
+          { itemType: "jackets", requested: 4 },
         ],
         actor: user.email,
         orgId: user.orgId,
@@ -140,7 +164,7 @@ export async function POST(request: Request) {
       {
         seeded: true,
         collectionPoints: [cpNorth.id, cpOak.id],
-        shelters: [shCedar.id, shRiver.id],
+        shelters: [shCedar.id, shRiver.id, shElm.id],
       },
       { status: 201 }
     );

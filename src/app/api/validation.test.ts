@@ -64,6 +64,24 @@ describe("Phase 2, 3, 4 & Changed-Need API validation + idempotency retry", () =
     ).toBe(false);
   });
 
+  it("rejects ambiguous or impossible deadlines and duplicate request item types", () => {
+    const valid = {
+      shelterId: "shelter-1",
+      priority: "normal",
+      neededBy: "2026-12-20T12:00:00+05:30",
+      timezone: "Asia/Kolkata",
+      items: [{ itemType: "blankets", requested: 2 }],
+    };
+    expect(createRequestSchema.safeParse(valid).success).toBe(true);
+    for (const neededBy of ["12", "2026-12-20", "2026-02-30T12:00:00Z", "2026-12-20T12:00:00"]) {
+      expect(createRequestSchema.safeParse({ ...valid, neededBy }).success).toBe(false);
+    }
+    expect(createRequestSchema.safeParse({
+      ...valid,
+      items: [...valid.items, { itemType: "blankets", requested: 3 }],
+    }).success).toBe(false);
+  });
+
   it("permits 0 and rejects negative, fractional, and invalid itemType on change-need", async () => {
     expect(
       proposeRequestChangeSchema.safeParse({

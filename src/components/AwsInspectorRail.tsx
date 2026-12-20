@@ -200,6 +200,9 @@ export function AwsInspectorRail({
               >
                 Seed Live AWS Demo Scenario
               </button>
+              <p className="text-xs text-stone-600">
+                Adds fictional records to your organization each time; it does not reset existing data. A failed run may leave some records behind.
+              </p>
               <button
                 type="button"
                 disabled={submitting}

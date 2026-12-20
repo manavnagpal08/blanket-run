@@ -943,7 +943,7 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
     const res = await postJson("/api/seed-demo", {});
     if (res?.seeded) {
       setActionMessage(
-        "Seeded fictional winter-storm scenario (2 collection points, 2 urgent shelters including 28h stale request) into DynamoDB."
+        "Seeded a fictional scenario with 2 collection points and 3 shelters, including a stale urgent request, into DynamoDB."
       );
       await fetchHealth();
     }

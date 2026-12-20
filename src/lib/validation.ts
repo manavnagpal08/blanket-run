@@ -23,10 +23,10 @@ export const itemTypeSchema = z.enum(ITEM_TYPES);
 export const prioritySchema = z.enum(REQUEST_PRIORITIES);
 export const claimStatusSchema = z.enum(CLAIM_STATUSES);
 
-export const isoTimestampSchema = z.string().refine(
-  (val) => !Number.isNaN(Date.parse(val)),
-  { message: "Must be a valid ISO-8601 timestamp" }
-);
+export const isoTimestampSchema = z.iso.datetime({
+  offset: true,
+  error: "Use a valid ISO-8601 date and time with a timezone offset",
+});
 
 export const createCollectionPointSchema = z.object({
   name: z.string().trim().min(2).max(120),
@@ -73,7 +73,11 @@ export const createRequestSchema = z.object({
       })
     )
     .min(1, "At least one item is required")
-    .max(ITEM_TYPES.length),
+    .max(ITEM_TYPES.length)
+    .refine(
+      (items) => new Set(items.map((item) => item.itemType)).size === items.length,
+      { message: "Duplicate item types are not allowed in a single request" }
+    ),
 });
 
 export const createClaimSchema = z.object({
