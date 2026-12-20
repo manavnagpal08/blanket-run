@@ -47,15 +47,15 @@ Requests expire after 30 days. Email delivery and external identity verification
 
 ```mermaid
 flowchart TD
-    U[Coordinator or volunteer] --> UI[Next.js interface]
-    UI -->|Practice mode| SAMPLE[In-memory fictional data]
-    UI -->|HTTPS: live mode| APP[Next.js API routes on AWS Amplify]
-    APP --> AUTH[Amazon Cognito sign-in]
-    APP --> CONTROL[(DynamoDB control table: sessions, memberships, rate limits)]
-    APP -->|Verified organization selects table| TENANT[(Organization DynamoDB table: stock, requests, claims)]
-    APP --> S3[Amazon S3: scoped shift handoff archives]
-    APP --> CW[Amazon CloudWatch: logs and alarm]
-    GH[GitHub master] -->|Push triggers deployment| APP
+    U["Coordinator or volunteer"] --> UI["Next.js interface"]
+    UI -->|Practice mode| SAMPLE["In-memory fictional data"]
+    UI -->|Live mode over HTTPS| APP["Next.js API routes on AWS Amplify"]
+    APP --> AUTH["Amazon Cognito sign-in"]
+    APP --> CONTROL[("DynamoDB control table: sessions, memberships, rate limits")]
+    APP -->|Verified organization selects table| TENANT[("Organization DynamoDB table: stock, requests, claims")]
+    APP --> S3["Amazon S3: scoped shift handoff archives"]
+    APP --> CW["Amazon CloudWatch: logs and alarm"]
+    GH["GitHub master"] -->|Push triggers deployment| APP
 ```
 
 **Live request flow:** A user signs in through Cognito. The server verifies identity and membership, issues a session, derives the user's role and organization server-side, and chooses the organization's configured business table. API routes validate inputs and authorize operations before reading or writing data. The client does not choose its own organization table.
