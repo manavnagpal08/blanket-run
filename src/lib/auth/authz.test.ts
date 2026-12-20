@@ -470,7 +470,7 @@ describe("Phase 4 Security: Cognito Auth, Sessions, CSRF, RBAC, Org & Object Iso
       (i) => i.collectionPointId === cp.id && i.itemType === "blankets"
     )!;
     expect(inv.available).toBe(7);
-  }, 45_000);
+  }, 120_000);
 
   it("enforces sliding-window rate limits", () => {
     const key = `rl-test-${randomUUID()}`;

@@ -37,6 +37,7 @@ import {
 } from "./AwsInspectorRail";
 import { AlertIcon, ClockIcon, DatabaseIcon, PackageIcon, ShieldIcon, TruckIcon } from "./Icons";
 import { WorkspaceHeader } from "./WorkspaceHeader";
+import { SignInForm } from "./SignInForm";
 import { TonightsNeedsOverview } from "./TonightsNeedsOverview";
 import { ManageWorkspace } from "./ManageWorkspace";
 import { CollectionPoints } from "./CollectionPoints";
@@ -1425,6 +1426,12 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
               </button>
             </div>
 
+            {authUser && (
+              <button type="button" onClick={() => void handleLogout()} className={`btn-tactile rounded-xl border border-stone-300 bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-stone-800 ${focusRing}`}>
+                Sign out ({authUser.role})
+              </button>
+            )}
+
             {mode === "live" && (
               <>
                 {viewerRole === "coordinator" && <button
@@ -1480,15 +1487,6 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
                 >
                   {liveLoading ? "Syncing..." : "Refresh"}
                 </button>
-                {authUser && (
-                  <button
-                    type="button"
-                    onClick={() => void handleLogout()}
-                    className={`btn-tactile rounded-xl border border-stone-300 bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-stone-800 ${focusRing}`}
-                  >
-                    Sign Out ({authUser.role})
-                  </button>
-                )}
               </>
             )}
           </div>
@@ -1558,67 +1556,10 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
           </div>
         ))}
 
-        {/* Cognito Sign-In Form when unauthenticated in Live mode */}
         {mode === "live" && !authUser && !liveLoading && (
-          <section
-            aria-label="Sign in"
-            className="mb-8 rounded-2xl border border-stone-200 bg-white p-6 shadow-xs"
-          >
-            <h2 className="text-base font-bold text-stone-900">
-              Sign in to your organisation
-            </h2>
-            <p className="mt-1 text-xs text-stone-600">
-              Use the account provided by your coordinator.
-            </p>
-            <form
-              onSubmit={handleLogin}
-              className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3"
-            >
-              <input
-                type="text"
-                required
-                autoComplete="username"
-                placeholder="Email (e.g. coordinator@demo.local)"
-                value={loginEmail}
-                onChange={(e) => setLoginEmail(e.target.value)}
-                className={`rounded-xl border border-stone-300 px-3 py-2 text-xs ${focusRing}`}
-              />
-              <input
-                type="password"
-                required
-                autoComplete="current-password"
-                placeholder="Password"
-                value={loginPassword}
-                onChange={(e) => setLoginPassword(e.target.value)}
-                className={`rounded-xl border border-stone-300 px-3 py-2 text-xs ${focusRing}`}
-              />
-              <button
-                type="submit"
-                disabled={submitting}
-                className={`btn-tactile rounded-xl bg-stone-900 px-4 py-2 text-xs font-semibold text-white hover:bg-stone-800 disabled:opacity-50 ${focusRing}`}
-              >
-                {submitting ? "Signing in..." : "Sign In"}
-              </button>
-            </form>
-            <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11px] text-stone-500">
-              <span>Demo accounts (fill email):</span>
-              {[
-                { email: "coordinator@demo.local", label: "Coordinator (org-north)" },
-                { email: "volunteer-a@demo.local", label: "Volunteer A (org-north)" },
-                { email: "volunteer-b@demo.local", label: "Volunteer B (org-north)" },
-                { email: "other-org@demo.local", label: "Other Org (org-south)" },
-              ].map((acct) => (
-                <button
-                  key={acct.email}
-                  type="button"
-                  onClick={() => setLoginEmail(acct.email)}
-                  className="rounded-lg border border-stone-200 bg-stone-50 px-2 py-1 text-[11px] font-medium text-stone-700 hover:bg-stone-100"
-                >
-                  {acct.label}
-                </button>
-              ))}
-            </div>
-          </section>
+          <div className="mb-8">
+            <SignInForm email={loginEmail} password={loginPassword} onEmailChange={setLoginEmail} onPasswordChange={setLoginPassword} onSubmit={handleLogin} submitting={submitting} />
+          </div>
         )}
 
         {/* Inline Feedback Banners */}
