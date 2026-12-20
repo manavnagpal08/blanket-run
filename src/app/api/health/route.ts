@@ -58,7 +58,7 @@ export async function GET(request: Request) {
           error: tenantConfigError,
         }),
     checkCognitoHealth(),
-    checkS3Health(),
+    checkS3Health(session.orgId),
     checkCloudWatchHealth(session.orgId),
   ]);
 

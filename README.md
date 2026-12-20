@@ -31,7 +31,7 @@ For local development, run `npm run dev` and open `http://127.0.0.1:3000/login`.
    - Replaces process-local in-memory limiting across all API routes with atomic fixed-window DynamoDB counters (`RATE_LIMIT#` and `LOGIN_RATE#`) on the shared auth/control table (`src/lib/security/rate-limit.ts`, `src/lib/security/login-limiter.ts`).
    - Fails closed (`503 Service Unavailable`) if rate-limit storage is unavailable, ignores spoofed leftmost `X-Forwarded-For` headers by default, and returns consistent HTTP `429` responses with `Retry-After` and `Cache-Control: no-store`.
 6. **Actual AWS Health Verification (`GET /api/health`)**
-   - Coordinator-only endpoint (`src/lib/aws/health-checks.ts`) executing read-only connectivity probes with a `4000ms` timeout against the tenant-resolved DynamoDB table (`DescribeTable`), Cognito JWKS endpoint, S3 bucket (`HeadBucket`), and CloudWatch (`GetMetricData` when enabled).
+   - Coordinator-only endpoint (`src/lib/aws/health-checks.ts`) executing read-only connectivity probes with a `4000ms` timeout against the tenant-resolved DynamoDB table (`DescribeTable`), Cognito JWKS endpoint, the organisation's S3 archive prefix, and CloudWatch (`GetMetricData` when enabled).
    - Reports distinct `healthy`, `degraded`, `unavailable`, and `not-configured` states while masking raw identifiers and sanitizing AWS errors.
 7. **Observability & Query Efficiency**
    - Single-line structured JSON logs (`src/lib/observability/logger.ts`) with validated `X-Correlation-Id` propagation, recursive PII/secret redaction, and safe DynamoDB transaction cancellation codes.

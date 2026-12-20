@@ -1,5 +1,5 @@
 import { DescribeTableCommand } from "@aws-sdk/client-dynamodb";
-import { HeadBucketCommand, S3Client } from "@aws-sdk/client-s3";
+import { ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
 import { getAwsRegion, getDynamoDocClient } from "@/lib/db/client";
 import { probeOperationalMetrics } from "./telemetry";
 
@@ -142,7 +142,7 @@ export async function checkCognitoHealth(): Promise<{
   }
 }
 
-export async function checkS3Health(): Promise<{
+export async function checkS3Health(orgId: string): Promise<{
   status: ServiceHealthStatus;
   configured: boolean;
   reachable: boolean;
@@ -160,9 +160,10 @@ export async function checkS3Health(): Promise<{
     };
   }
   try {
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(orgId)) throw new Error("Invalid organization.");
     const s3 = new S3Client({ region: getAwsRegion() });
     await withTimeout((signal) =>
-      s3.send(new HeadBucketCommand({ Bucket: bucket }), {
+      s3.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: `handoffs/${orgId}/`, MaxKeys: 1 }), {
         abortSignal: signal,
       })
     );
@@ -170,7 +171,7 @@ export async function checkS3Health(): Promise<{
       status: "healthy",
       configured: true,
       reachable: true,
-      privateAccessBlocked: null, // HeadBucket confirms reachability only, not public-access-block policy.
+      privateAccessBlocked: null, // Listing confirms scoped access, not public-access-block policy.
       error: null,
     };
   } catch (err) {

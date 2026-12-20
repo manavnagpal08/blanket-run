@@ -115,6 +115,11 @@ describe("GET /api/health actual AWS verification", () => {
     expect(json.dynamodb.healthStatus).toBe("healthy");
     expect(json.cognito.status).toBe("healthy");
     expect(json.s3Archive.status).toBe("healthy");
+    expect(mocks.s3Send.mock.calls[0][0].input).toEqual({
+      Bucket: "my-private-archive-bucket",
+      Prefix: "handoffs/org-north/",
+      MaxKeys: 1,
+    });
     expect(json.cloudwatch.status).toBe("healthy");
     expect(json.invariants.checked).toBe(true);
 
