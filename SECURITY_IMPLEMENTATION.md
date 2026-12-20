@@ -1,18 +1,45 @@
-# Security implementation requirements
+# Security Implementation — RELAY – The Blanket Run
 
-The application supports Cognito coordinator and volunteer sessions for a single-organization local demonstration. Do not expose it publicly or use real personal data. AWS credentials on the server are separate from end-user identity.
+> **Connecting resources. Coordinating relief.**
 
-A local Cognito sign-in is available at `http://127.0.0.1:3000/login` after restarting. Usernames are `coordinator` and `volunteer-demo`; their passwords are in the ignored `.env.local` variables `COGNITO_DEMO_PASSWORD` and `COGNITO_VOLUNTEER_PASSWORD`. Keep credentials out of Git and recordings. The single-organization demo binds volunteer claims to signed identities, but has no organization isolation. A DynamoDB-backed fixed-window limit allows five login attempts per account per minute; it does not replace network-wide abuse controls. Logout deletes the stored session. New session and limiter records include `expiresAt` for DynamoDB TTL (asynchronous cleanup); older session records without it require separate cleanup. Production-mode secure cookies require HTTPS; use the dev server for the local HTTP demo.
+This document reflects the security controls currently implemented in the **RELAY – The Blanket Run** codebase and distinguishes them from configuration/verification required in the live AWS environment. Never commit credentials, `.env.local`, session secrets, or real personal data.
 
-The normal `npm run dev` and `npm start` scripts bind to `127.0.0.1`. Set `LOCAL_DEMO_PASSWORD` to a strong signing secret of at least 24 characters in ignored `.env.local`, then restart any older server. Cognito-configured installations require Cognito sign-in; the Basic fallback is disabled. Same-origin checks protect mutations. Do not expose the port, reverse-proxy it, or use public tunnels. The middleware Host check is not an independent network security boundary.
+## Implemented Controls
 
-Before any public or multi-organization deployment:
+### 1. Authentication, Sessions & CSRF
+- **Cognito Identity Verification (`src/lib/auth/session.ts`):** Verifies Cognito ID tokens via `jose` against the pool's remote JWKS endpoint (`issuer`, `audience`, `token_use === "id"`). Roles (`coordinator`, `volunteer`) are derived from `cognito:groups` and validated against the administrator-managed membership registry.
+- **Revocable Persisted Sessions:** Issues HS256-signed HttpOnly cookies (`br_session`, `SameSite=Lax`, `Secure` in production) backed by `SESSION#<sid>` records in the shared auth/control DynamoDB table (`ConsistentRead: true`). Logout deletes the session record server-side.
+- **CSRF & Origin Protection:** Double-submit CSRF cookie/header check (`br_csrf` + `x-csrf-token`) with `timingSafeEqual` on state-changing requests. Same-origin validation uses preconfigured `PUBLIC_HTTPS_ORIGIN` (or loopback in local dev) via `src/lib/security/request-origin.ts` without trusting arbitrary forwarded host/proto headers.
+- **Legacy Local Fallback:** A loopback-only `LOCAL_DEMO_PASSWORD` path remains in `src/proxy.ts` (using `src/lib/security/session-store.ts`) for local legacy compatibility. It is bypassed when `COGNITO_USER_POOL_ID` and `SESSION_SECRET` are active.
 
-1. Review and harden the existing Cognito JWT verification, HttpOnly sessions, same-origin checks and logout for the actual deployment environment, including HTTPS and session invalidation when roles change.
-2. Provision roles administratively. Do not trust user-supplied role, organization, or actor. If Cognito custom attributes carry organization identifiers, deny app-client write access to those attributes; verify effective permissions.
-3. Introduce organization identifiers and ownership for every collection point, shelter, request, claim and audit record. Define a safe migration of existing demo records. Reject unscoped records in multi-user mode; do not implicitly assign real data to an organization.
-4. Authorize every route and every referenced resource on the server. The dashboard must not scan and expose all organizations. Bind claim ownership to verified identity and validate parent-child organization consistency inside transactional mutations. Ensure stale role/session changes are handled.
-5. Add origin restrictions, abuse controls appropriate to deployment, least-privilege IAM, safe errors, security headers, audit records, and data-retention policy. Avoid logging credentials and unnecessary personal information.
-6. Test unauthenticated, expired, forged role/organization, cross-organization, cross-volunteer, CSRF and simultaneous mutation attempts. Confirm rejected mutations leave DynamoDB unchanged. Test signup and attribute-write restrictions with real app client settings.
+### 2. Organisation-Level Data Isolation
+- **Strict Multi-Org Mode (`src/lib/db/tenant-scope.ts`, `src/lib/db/tenant-table.ts`):** Enabled when `REQUIRE_ORGANIZATION_MEMBERSHIP === "true"`, `PUBLIC_HTTPS_ORIGIN` is set, or `ORG_TABLE_MAP` is configured.
+- **Server-Derived Identity:** Every route derives `orgId`, `userId`, and `role` solely from `requireAuth()`. Client-supplied organisation IDs, roles, or volunteer labels are ignored or rejected.
+- **Table-Per-Organisation Routing:** Business tables are resolved via server-only `ORG_TABLE_MAP`, validated to ensure distinct tables separate from the auth/control table (`DYNAMODB_TABLE_NAME`).
+- **Transactional Ownership Guards:** Every related `COLLECTION_POINT`, `SHELTER`, `REQUEST`, `CLAIM`, and idempotency record is checked before mutation and guarded atomically with `ConditionExpression` / `ConditionCheck` inside `TransactWriteItems` and `UpdateItem`. Unscoped records are rejected in strict mode.
+- **Object Ownership:** Volunteers can only read/transition their own claims (`ownerSub === user.userId`). Coordinators are restricted to their verified organisation.
+- **Org-Bound Pagination Cursors:** Cursor tokens in `src/lib/db/query-helpers.ts` and `GET /api/dashboard` embed and validate `orgId` to prevent cross-organisation cursor replay.
 
-Cognito verifies coordinator and volunteer identity in the local single-organization demo. The separate organization-policy module is groundwork and is not wired to the routes. Multi-organization security requires implementation, tests, and a deployment review.
+### 3. Concurrency & Idempotency
+- **Atomic Transactions:** Claims, cancellations, deliveries, partial receipts, and reconciliations execute inside DynamoDB `TransactWriteItems` with conditional checks (`available >= qty`, `outstanding >= qty`, `reserved >= qty`, `receiptVersion`, `status`).
+- **Input Validation:** Positive safe integer quantities, unique `itemType` lines, Zod schema enforcement, and strict `operationId` regex validation (`/^[a-zA-Z0-9_-]{8,128}$/`).
+- **Idempotency & Expiry:** `IDEMPOTENCY#`, `RECEIPT_OPERATION#`, and `RECONCILE#` records persist collision-free SHA-256 payload hashes (including sorted lines, actor/owner, and `orgId`), `expiresAt` (7-day TTL), and exact replay payloads. Reused keys with different payloads return `409 Conflict`; expired keys fail closed.
+
+### 4. Distributed Abuse Protection & Trusted Proxy Handling
+- **DynamoDB-Backed Rate Limiting (`src/lib/security/rate-limit.ts`, `src/lib/security/login-limiter.ts`):** All production API routes enforce atomic conditional `UpdateCommand` counters on the shared auth/control table (`RATE_LIMIT#<scope>#<sha256>#<bucket>` and `LOGIN_RATE#<sha256>#<bucket>`). No production route relies on process-local `Map` limiting.
+- **Fail-Closed & Consistent 429:** Storage failures fail closed with HTTP `503` and `Retry-After: 5`. Throttled requests return uniform HTTP `429` JSON `{ error, retryAfterSeconds }` with `Retry-After` and `Cache-Control: no-store`.
+- **Safe Forwarded-IP Handling:** Ignores `X-Forwarded-For`, `X-Real-IP`, and `CF-Connecting-IP` by default (collapsing untrusted login callers into a shared `60/5m` bucket alongside `5/1m` per-account and `200/5m` global limits). Only trusts client IPs when `TRUSTED_PROXY_HOPS` (rightmost-by-hop) or an allowlisted `TRUSTED_CLIENT_IP_HEADER` (e.g. `cloudfront-viewer-address`) is explicitly configured and validated with `node:net` `isIP()`.
+
+### 5. Security Headers, Health Checks & Safe Logging
+- **HTTP Security Headers (`next.config.ts`):** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`, and `Content-Security-Policy` (`frame-ancestors 'none'`).
+- **S3 Archive Safety (`src/lib/aws/s3-archive.ts`):** Strict org-ID regex, `handoffs/<orgId>/` key prefixes, `ServerSideEncryption: "AES256"`, and short-lived presigned URLs (`60s`).
+- **Health Endpoint (`GET /api/health`):** Coordinator-only, masked identifiers (`userPoolId: null`, `bucket: null`, `tableName: "tenant-table" | "unconfigured"`), sanitized errors, `Cache-Control: no-store`, and real read-only probes with `4000ms` timeouts.
+- **Structured Redacted Logging (`src/lib/observability/logger.ts`):** Emits single-line JSON with `X-Correlation-Id`, strips CR/LF, and recursively redacts credentials, tokens, cookies, emails, actor labels, notes, discrepancies, and idempotency keys.
+
+## Live AWS Verification & Remaining Controls
+- **DynamoDB TTL:** Enable TTL on attribute `expiresAt` on the auth/control table (`SESSION#`, `LOGIN_RATE#`, `RATE_LIMIT#`) and every tenant business table (`IDEMPOTENCY#`, `RECEIPT_OPERATION#`, `RECONCILE#`).
+- **Trusted Proxy Settings:** Verify actual Amplify/CloudFront headers before setting `TRUSTED_PROXY_HOPS` or `TRUSTED_CLIENT_IP_HEADER`.
+- **Cognito App Client Settings:** Confirm app clients cannot write `custom:orgId` or assign `cognito:groups`.
+- **IAM Least Privilege:** Restrict the Amplify SSR role to the exact auth table, tenant tables, `handoffs/<orgId>/*` S3 prefixes, Cognito read/auth actions, and optional CloudWatch metric actions.
+- **Edge Protection & HSTS:** Consider AWS WAF / Amplify Firewall rules for volumetric DDoS protection (incurs extra cost) and HSTS at the HTTPS edge.
+- **Legacy Modules:** `src/lib/security/organization-membership.ts`, `src/lib/security/policy.ts`, and the `aws-jwt-verify` dependency remain in the repo as unused earlier groundwork (not wired to production routes); `checkRateLimit` in `rate-limit.ts` is deprecated and kept bounded solely for `authz.test.ts`.

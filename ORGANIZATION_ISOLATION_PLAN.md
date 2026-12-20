@@ -1,6 +1,6 @@
-# Organization isolation implementation plan
+# Organization Isolation Implementation Plan — RELAY – The Blanket Run
 
-Status: table-per-organization isolation and verified membership are implemented and tested, but public deployment and operational safeguards remain incomplete. Existing unscoped business data has not been migrated.
+Status: table-per-organization isolation, verified membership, strict unscoped-record rejection, and transactional `orgId` ownership guards are implemented and tested locally (with mocked suites) and previously smoke-tested on demo tables. Operational safeguards listed in `PRODUCTION_REVIEW.md` remain required before production use. Existing unscoped legacy business data has not been migrated.
 
 ## Trusted identity
 

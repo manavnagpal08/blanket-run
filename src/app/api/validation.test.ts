@@ -15,6 +15,11 @@ import {
   proposeRequestChangeSchema,
 } from "@/lib/validation";
 
+vi.mock("@/lib/security/rate-limit", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/security/rate-limit")>();
+  return { ...actual, enforceRateLimit: vi.fn().mockResolvedValue(null) };
+});
+
 async function makeCoordinatorHeaders() {
   const token = await createSessionToken({
     userId: "test-coord-sub",
