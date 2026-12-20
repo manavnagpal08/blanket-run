@@ -10,22 +10,16 @@ import {
   createShelterRequest,
   reconfirmShelterRequest,
 } from "@/lib/db/repository";
-import { checkRateLimit } from "@/lib/security/rate-limit";
+import { RATE_LIMIT_POLICIES, enforceRateLimit } from "@/lib/security/rate-limit";
 
 export async function POST(request: Request) {
   try {
     const user = await requireAuth(request, { allowedRoles: ["coordinator"] });
-    const rl = checkRateLimit({
-      key: `seed:${user.userId}`,
-      limit: 10,
-      windowMs: 60_000,
+    const limited = await enforceRateLimit({
+      ...RATE_LIMIT_POLICIES.seedDemo,
+      key: `${user.orgId}:${user.userId}`,
     });
-    if (!rl.allowed) {
-      return NextResponse.json(
-        { error: "Rate limit exceeded." },
-        { status: 429, headers: { "Retry-After": String(rl.retryAfterSeconds) } }
-      );
-    }
+    if (limited) return limited;
 
     const tableName = tenantTable(user.orgId);
     const cpNorth = await createCollectionPoint(

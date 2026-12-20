@@ -9,7 +9,7 @@ import {
 import { emitOperationalMetric } from "@/lib/aws/telemetry";
 import { getTableName } from "@/lib/db/client";
 import { listLiveDashboardData } from "@/lib/db/repository";
-import { checkRateLimit } from "@/lib/security/rate-limit";
+import { RATE_LIMIT_POLICIES, enforceRateLimit } from "@/lib/security/rate-limit";
 import {
   assertInventoryInvariant,
   assertRequestLineInvariant,
@@ -18,17 +18,11 @@ import {
 export async function GET(request: Request) {
   try {
     const user = await requireAuth(request, { allowedRoles: ["coordinator"] });
-    const rl = checkRateLimit({
-      key: `read:${user.userId}`,
-      limit: 60,
-      windowMs: 60_000,
+    const limited = await enforceRateLimit({
+      ...RATE_LIMIT_POLICIES.heavyRead,
+      key: `${user.orgId}:${user.userId}`,
     });
-    if (!rl.allowed) {
-      return NextResponse.json(
-        { error: "Rate limit exceeded." },
-        { status: 429, headers: { "Retry-After": String(rl.retryAfterSeconds) } }
-      );
-    }
+    if (limited) return limited;
 
     const result = await listShiftHandoffsFromS3({
       orgId: user.orgId,
@@ -44,23 +38,24 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const user = await requireAuth(request, { allowedRoles: ["coordinator"] });
-    const rl = checkRateLimit({
-      key: `mut:${user.userId}`,
-      limit: 30,
-      windowMs: 60_000,
+    const limited = await enforceRateLimit({
+      ...RATE_LIMIT_POLICIES.heavyMutation,
+      key: `${user.orgId}:${user.userId}`,
     });
-    if (!rl.allowed) {
-      return NextResponse.json(
-        { error: "Rate limit exceeded." },
-        { status: 429, headers: { "Retry-After": String(rl.retryAfterSeconds) } }
-      );
-    }
+    if (limited) return limited;
 
-    const data = await listLiveDashboardData(tenantTable(user.orgId), {
-      orgId: user.orgId,
-      role: user.role,
-      userId: user.userId,
-    });
+    const data = await listLiveDashboardData(
+      tenantTable(user.orgId),
+      {
+        orgId: user.orgId,
+        role: user.role,
+        userId: user.userId,
+      },
+      {
+        includeAuditEvents: false,
+        includeClaimHistory: false,
+      }
+    );
 
     const violations: string[] = [];
     for (const inv of data.inventory) {

@@ -15,6 +15,10 @@ vi.mock("@/lib/db/repository", () => ({
   transitionClaimStatus: mocks.transition,
   listLiveDashboardData: mocks.dashboard,
 }));
+vi.mock("@/lib/security/rate-limit", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/security/rate-limit")>();
+  return { ...actual, enforceRateLimit: vi.fn().mockResolvedValue(null) };
+});
 
 import { POST as createClaim } from "@/app/api/claims/route";
 import { POST as transition } from "@/app/api/claims/[id]/transition/route";
@@ -93,11 +97,18 @@ describe("volunteer claim ownership", () => {
       new Request("http://localhost/api/dashboard", { headers: { cookie } })
     );
     expect(response.status).toBe(200);
-    expect(mocks.dashboard).toHaveBeenCalledWith(expect.any(String), {
-      orgId: "org-north",
-      role: "volunteer",
-      userId: "vol-1",
-    });
+    expect(mocks.dashboard).toHaveBeenCalledWith(
+      expect.any(String),
+      {
+        orgId: "org-north",
+        role: "volunteer",
+        userId: "vol-1",
+      },
+      {
+        includeAuditEvents: false,
+        includeClaimHistory: true,
+      }
+    );
   });
 
   it("rejects a missing session", async () => {

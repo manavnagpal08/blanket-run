@@ -4,7 +4,7 @@ import { handleApiError } from "@/lib/api-helpers";
 import { requireAuth } from "@/lib/auth/session";
 import { getTableName } from "@/lib/db/client";
 import { listLiveDashboardData } from "@/lib/db/repository";
-import { checkRateLimit } from "@/lib/security/rate-limit";
+import { RATE_LIMIT_POLICIES, enforceRateLimit } from "@/lib/security/rate-limit";
 import { getOutstandingQuantity } from "@/lib/validation";
 
 function sanitizeCsvCell(value: unknown): string {
@@ -20,23 +20,24 @@ function toCsvRow(cells: unknown[]): string {
 export async function GET(request: Request) {
   try {
     const user = await requireAuth(request);
-    const rl = checkRateLimit({
-      key: `read:${user.userId}`,
-      limit: 60,
-      windowMs: 60_000,
+    const limited = await enforceRateLimit({
+      ...RATE_LIMIT_POLICIES.heavyRead,
+      key: `${user.orgId}:${user.userId}`,
     });
-    if (!rl.allowed) {
-      return NextResponse.json(
-        { error: "Rate limit exceeded." },
-        { status: 429, headers: { "Retry-After": String(rl.retryAfterSeconds) } }
-      );
-    }
+    if (limited) return limited;
 
-    const data = await listLiveDashboardData(tenantTable(user.orgId), {
-      orgId: user.orgId,
-      role: user.role,
-      userId: user.userId,
-    });
+    const data = await listLiveDashboardData(
+      tenantTable(user.orgId),
+      {
+        orgId: user.orgId,
+        role: user.role,
+        userId: user.userId,
+      },
+      {
+        includeAuditEvents: false,
+        includeClaimHistory: false,
+      }
+    );
 
     const shelterById = new Map(data.shelters.map((s) => [s.id, s]));
     const cpById = new Map(data.collectionPoints.map((c) => [c.id, c]));

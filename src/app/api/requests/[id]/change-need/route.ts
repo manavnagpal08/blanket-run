@@ -4,26 +4,28 @@ import { handleApiError } from "@/lib/api-helpers";
 import { requireAuth } from "@/lib/auth/session";
 import { emitOperationalMetric } from "@/lib/aws/telemetry";
 import { proposeRequestItemChange } from "@/lib/db/repository";
-import { checkRateLimit } from "@/lib/security/rate-limit";
+import { RATE_LIMIT_POLICIES, enforceRateLimit } from "@/lib/security/rate-limit";
 import { proposeRequestChangeSchema } from "@/lib/validation";
+import {
+  logEvent,
+  resolveCorrelationId,
+  withCorrelationHeader,
+} from "@/lib/observability/logger";
 
 export async function POST(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  const correlationId = resolveCorrelationId(request);
+  let orgIdForLog: string | undefined;
   try {
     const user = await requireAuth(request, { allowedRoles: ["coordinator"] });
-    const rl = checkRateLimit({
-      key: `mut:${user.userId}`,
-      limit: 60,
-      windowMs: 60_000,
+    orgIdForLog = user.orgId;
+    const limited = await enforceRateLimit({
+      ...RATE_LIMIT_POLICIES.mutation,
+      key: `${user.orgId}:${user.userId}`,
     });
-    if (!rl.allowed) {
-      return NextResponse.json(
-        { error: "Rate limit exceeded." },
-        { status: 429, headers: { "Retry-After": String(rl.retryAfterSeconds) } }
-      );
-    }
+    if (limited) return withCorrelationHeader(limited, correlationId);
 
     const { id } = await context.params;
     const body = await request.json();
@@ -36,16 +38,33 @@ export async function POST(
       orgId: user.orgId,
     }, tenantTable(user.orgId));
 
+    logEvent(result.reviewRequired ? "warn" : "info", "request.need_change_proposed", {
+      correlationId,
+      orgId: user.orgId,
+      requestId: id,
+      itemType: parsed.itemType,
+      applied: result.applied,
+      reviewRequired: result.reviewRequired,
+    });
+
     if (result.reviewRequired) {
       await emitOperationalMetric({
         metricName: "NeedChangeException",
         value: 1,
         orgId: user.orgId,
+        correlationId,
       });
     }
 
-    return NextResponse.json(result, { status: 200 });
+    return withCorrelationHeader(
+      NextResponse.json(result, { status: 200 }),
+      correlationId
+    );
   } catch (err) {
-    return handleApiError(err);
+    return handleApiError(err, {
+      correlationId,
+      orgId: orgIdForLog,
+      route: "POST /api/requests/[id]/change-need",
+    });
   }
 }

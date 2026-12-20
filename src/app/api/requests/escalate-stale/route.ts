@@ -6,30 +6,32 @@ import { getDynamoDocClient } from "@/lib/db/client";
 import { tenantTable } from "@/lib/db/tenant-table";
 import { listLiveDashboardData } from "@/lib/db/repository";
 import { TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
-import { checkRateLimit } from "@/lib/security/rate-limit";
+import { RATE_LIMIT_POLICIES, enforceRateLimit } from "@/lib/security/rate-limit";
 import { getOutstandingQuantity } from "@/lib/validation";
 
 export async function POST(request: Request) {
   try {
     const user = await requireAuth(request, { allowedRoles: ["coordinator"] });
-    const rl = checkRateLimit({
-      key: `mut:${user.userId}`,
-      limit: 30,
-      windowMs: 60_000,
+    const limited = await enforceRateLimit({
+      ...RATE_LIMIT_POLICIES.heavyMutation,
+      key: `${user.orgId}:${user.userId}`,
     });
-    if (!rl.allowed) {
-      return NextResponse.json(
-        { error: "Rate limit exceeded." },
-        { status: 429, headers: { "Retry-After": String(rl.retryAfterSeconds) } }
-      );
-    }
+    if (limited) return limited;
 
     const tableName = tenantTable(user.orgId);
-    const data = await listLiveDashboardData(tableName, {
-      orgId: user.orgId,
-      role: user.role,
-      userId: user.userId,
-    });
+    const data = await listLiveDashboardData(
+      tableName,
+      {
+        orgId: user.orgId,
+        role: user.role,
+        userId: user.userId,
+      },
+      {
+        entityTypes: ["REQUEST", "REQUEST_ITEM"],
+        includeAuditEvents: false,
+        includeClaimHistory: false,
+      }
+    );
 
     const now = new Date();
     const candidates = data.requests.filter((req) => {

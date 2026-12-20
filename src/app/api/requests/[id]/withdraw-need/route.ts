@@ -4,7 +4,7 @@ import { z } from "zod";
 import { handleApiError } from "@/lib/api-helpers";
 import { requireAuth } from "@/lib/auth/session";
 import { withdrawPendingNeedChange } from "@/lib/db/repository";
-import { checkRateLimit } from "@/lib/security/rate-limit";
+import { RATE_LIMIT_POLICIES, enforceRateLimit } from "@/lib/security/rate-limit";
 import { itemTypeSchema } from "@/lib/validation";
 
 const withdrawSchema = z.object({
@@ -17,17 +17,11 @@ export async function POST(
 ) {
   try {
     const user = await requireAuth(request, { allowedRoles: ["coordinator"] });
-    const rl = checkRateLimit({
-      key: `mut:${user.userId}`,
-      limit: 60,
-      windowMs: 60_000,
+    const limited = await enforceRateLimit({
+      ...RATE_LIMIT_POLICIES.mutation,
+      key: `${user.orgId}:${user.userId}`,
     });
-    if (!rl.allowed) {
-      return NextResponse.json(
-        { error: "Rate limit exceeded." },
-        { status: 429, headers: { "Retry-After": String(rl.retryAfterSeconds) } }
-      );
-    }
+    if (limited) return limited;
 
     const { id } = await context.params;
     const body = await request.json();

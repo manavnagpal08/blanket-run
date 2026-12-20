@@ -1,7 +1,10 @@
 import { expect, it, vi } from "vitest";
 const m = vi.hoisted(() => ({ send: vi.fn(), list: vi.fn() }));
 vi.mock("@/lib/auth/session", () => ({ requireAuth: vi.fn().mockResolvedValue({ userId: "u", email: "u@example.org", role: "coordinator", orgId: "north" }) }));
-vi.mock("@/lib/security/rate-limit", () => ({ checkRateLimit: () => ({ allowed: true }) }));
+vi.mock("@/lib/security/rate-limit", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/security/rate-limit")>();
+  return { ...actual, enforceRateLimit: vi.fn().mockResolvedValue(null) };
+});
 vi.mock("@/lib/db/tenant-table", () => ({ tenantTable: () => "north-table" }));
 vi.mock("@/lib/db/client", () => ({ getDynamoDocClient: () => ({ send: m.send }) }));
 vi.mock("@/lib/db/repository", () => ({ listLiveDashboardData: m.list }));

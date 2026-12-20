@@ -5,6 +5,7 @@ import {
   type StandardUnit,
 } from "@aws-sdk/client-cloudwatch";
 import { getAwsRegion } from "@/lib/db/client";
+import { logEvent } from "@/lib/observability/logger";
 
 export const CLOUDWATCH_NAMESPACE = "BlanketRun/Operations";
 
@@ -13,7 +14,55 @@ export type OperationalMetricName =
   | "ClaimConflictBlocked"
   | "UnitsDelivered"
   | "NeedChangeException"
-  | "HandoffArchived";
+  | "HandoffArchived"
+  | "DeliveryCompleted"
+  | "TransactionFailed"
+  | "ReconciliationCompleted"
+  | "PartialReceiptRecorded"
+  | "StockUpdated";
+
+/**
+ * Recommended CloudWatch alarm & log metric filter definitions for production operations.
+ * Log-based filters work even when ENABLE_CLOUDWATCH_METRICS is false to control costs.
+ */
+export const RECOMMENDED_CLOUDWATCH_ALARMS = [
+  {
+    name: "BlanketRun-RepeatedTransactionFailures",
+    source: "metric",
+    namespace: CLOUDWATCH_NAMESPACE,
+    metricName: "TransactionFailed",
+    statistic: "Sum",
+    periodSeconds: 300,
+    evaluationPeriods: 1,
+    threshold: 5,
+    comparisonOperator: "GreaterThanOrEqualToThreshold",
+    logFilterPattern: '{ $.level = "error" && $.event = "transaction.failed" }',
+  },
+  {
+    name: "BlanketRun-HighClaimConflicts",
+    source: "metric",
+    namespace: CLOUDWATCH_NAMESPACE,
+    metricName: "ClaimConflictBlocked",
+    statistic: "Sum",
+    periodSeconds: 300,
+    evaluationPeriods: 2,
+    threshold: 10,
+    comparisonOperator: "GreaterThanOrEqualToThreshold",
+    logFilterPattern: '{ $.level = "warn" && $.event = "claim.conflict" }',
+  },
+  {
+    name: "BlanketRun-NeedChangeExceptionsSpike",
+    source: "metric",
+    namespace: CLOUDWATCH_NAMESPACE,
+    metricName: "NeedChangeException",
+    statistic: "Sum",
+    periodSeconds: 900,
+    evaluationPeriods: 1,
+    threshold: 5,
+    comparisonOperator: "GreaterThanOrEqualToThreshold",
+    logFilterPattern: '{ $.event = "request.need_change_proposed" && $.reviewRequired = true }',
+  },
+] as const;
 
 const globalForCw = globalThis as unknown as {
   cloudWatchClient?: CloudWatchClient;
@@ -37,6 +86,7 @@ export async function emitOperationalMetric(params: {
   value: number;
   unit?: StandardUnit;
   orgId: string;
+  correlationId?: string;
 }): Promise<void> {
   if (process.env.VITEST || process.env.ENABLE_CLOUDWATCH_METRICS !== "true") return;
   try {
@@ -56,17 +106,34 @@ export async function emitOperationalMetric(params: {
       })
     );
   } catch (err) {
-    console.warn(
-      `[CloudWatch] Metric emit skipped (${params.metricName}): ${err instanceof Error ? err.message : "error"}`
-    );
+    logEvent("warn", "cloudwatch.metric_emit_skipped", {
+      correlationId: params.correlationId,
+      orgId: params.orgId,
+      metricName: params.metricName,
+      errorName: err instanceof Error ? err.name : "UnknownError",
+    });
   }
 }
 
-export async function fetchOperationalMetrics(
-  orgId: string
-): Promise<Record<OperationalMetricName, number> | null> {
-  if (process.env.ENABLE_CLOUDWATCH_METRICS !== "true") return null;
-  const empty: Record<OperationalMetricName, number> = {
+export type CoreOperationalMetricName =
+  | "ClaimReserved"
+  | "ClaimConflictBlocked"
+  | "UnitsDelivered"
+  | "NeedChangeException"
+  | "HandoffArchived";
+
+export async function probeOperationalMetrics(
+  orgId: string,
+  abortSignal?: AbortSignal
+): Promise<{
+  ok: boolean;
+  metrics: Record<CoreOperationalMetricName, number> | null;
+  error: unknown;
+}> {
+  if (process.env.ENABLE_CLOUDWATCH_METRICS !== "true") {
+    return { ok: false, metrics: null, error: null };
+  }
+  const empty: Record<CoreOperationalMetricName, number> = {
     ClaimReserved: 0,
     ClaimConflictBlocked: 0,
     UnitsDelivered: 0,
@@ -78,7 +145,7 @@ export async function fetchOperationalMetrics(
     const cw = getCloudWatchClient();
     const endTime = new Date();
     const startTime = new Date(endTime.getTime() - 3 * 60 * 60 * 1000);
-    const metricNames: OperationalMetricName[] = [
+    const metricNames: CoreOperationalMetricName[] = [
       "ClaimReserved",
       "ClaimConflictBlocked",
       "UnitsDelivered",
@@ -102,7 +169,8 @@ export async function fetchOperationalMetrics(
             Stat: "Sum",
           },
         })),
-      })
+      }),
+      abortSignal ? { abortSignal } : undefined
     );
 
     for (let i = 0; i < metricNames.length; i += 1) {
@@ -110,9 +178,15 @@ export async function fetchOperationalMetrics(
       const sum = (result?.Values ?? []).reduce((a, b) => a + b, 0);
       empty[metricNames[i]!] = sum;
     }
-  } catch {
-    return null;
+    return { ok: true, metrics: empty, error: null };
+  } catch (error) {
+    return { ok: false, metrics: null, error };
   }
+}
 
-  return empty;
+export async function fetchOperationalMetrics(
+  orgId: string
+): Promise<Record<CoreOperationalMetricName, number> | null> {
+  const probe = await probeOperationalMetrics(orgId);
+  return probe.ok ? probe.metrics : null;
 }

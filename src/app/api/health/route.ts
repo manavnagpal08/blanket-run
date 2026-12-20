@@ -1,11 +1,19 @@
-import { tenantTable } from "@/lib/db/tenant-table";
-import { DescribeTableCommand } from "@aws-sdk/client-dynamodb";
 import { NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth/session";
 import { handleApiError } from "@/lib/api-helpers";
-import { fetchOperationalMetrics } from "@/lib/aws/telemetry";
-import { getAwsRegion, getDynamoDocClient, getTableName } from "@/lib/db/client";
+import { requireAuth } from "@/lib/auth/session";
+import {
+  checkCloudWatchHealth,
+  checkCognitoHealth,
+  checkDynamoHealth,
+  checkS3Health,
+  deriveOverallHealth,
+  type ServiceHealthStatus,
+} from "@/lib/aws/health-checks";
+import { CLOUDWATCH_NAMESPACE } from "@/lib/aws/telemetry";
+import { getAwsRegion } from "@/lib/db/client";
 import { listLiveDashboardData } from "@/lib/db/repository";
+import { tenantTable } from "@/lib/db/tenant-table";
+import { RATE_LIMIT_POLICIES, enforceRateLimit } from "@/lib/security/rate-limit";
 import {
   assertInventoryInvariant,
   assertRequestLineInvariant,
@@ -16,122 +24,178 @@ export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
   let session;
   try {
-    session = await requireAuth(request, { allowedRoles: ["coordinator"], requireCsrf: false });
+    session = await requireAuth(request, {
+      allowedRoles: ["coordinator"],
+      requireCsrf: false,
+    });
+    const limited = await enforceRateLimit({
+      ...RATE_LIMIT_POLICIES.health,
+      key: `${session.orgId}:${session.userId}`,
+    });
+    if (limited) return limited;
   } catch (error) {
     return handleApiError(error);
   }
+
   const region = getAwsRegion();
-  const tableName = getTableName();
-  const cognitoPoolId = process.env.COGNITO_USER_POOL_ID || null;
 
-  let dynamoStatus = "UNKNOWN";
-  let gsi1Status = "NONE";
-  let billingMode = "UNKNOWN";
-  let dynamoError: string | null = null;
-
+  let resolvedTableName: string | null = null;
+  let tenantConfigError: string | null = null;
   try {
-    const doc = getDynamoDocClient();
-    const desc = await doc.send(
-      new DescribeTableCommand({ TableName: tableName })
-    );
-    dynamoStatus = desc.Table?.TableStatus ?? "UNKNOWN";
-    billingMode = desc.Table?.BillingModeSummary?.BillingMode ?? "UNKNOWN";
-    const gsi1 = desc.Table?.GlobalSecondaryIndexes?.find(
-      (g) => g.IndexName === "GSI1"
-    );
-    gsi1Status = gsi1?.IndexStatus ?? "NONE";
-  } catch (err) {
-    dynamoStatus = "ERROR";
-    dynamoError = err instanceof Error ? err.message : "DynamoDB check failed";
+    resolvedTableName = tenantTable(session.orgId);
+  } catch {
+    tenantConfigError = "Organization business table is not configured.";
   }
+
+  const [dynamo, cognito, s3, cloudwatch] = await Promise.all([
+    resolvedTableName
+      ? checkDynamoHealth(resolvedTableName)
+      : Promise.resolve({
+          healthStatus: "not-configured" as ServiceHealthStatus,
+          status: "NOT_CONFIGURED",
+          billingMode: "UNKNOWN",
+          gsi1Status: "NONE",
+          error: tenantConfigError,
+        }),
+    checkCognitoHealth(),
+    checkS3Health(),
+    checkCloudWatchHealth(session.orgId),
+  ]);
 
   let invariantCheck: {
     checked: boolean;
     inventoryRecords: number;
     requestLines: number;
     violations: string[];
+    error?: string | null;
   } = {
     checked: false,
     inventoryRecords: 0,
     requestLines: 0,
     violations: [],
+    error: null,
   };
 
-  // Run live invariant audit only when authenticated (scoped to user's orgId)
-  if (session) {
-    const data = await listLiveDashboardData(tenantTable(session.orgId), {
-      orgId: session.orgId,
-      role: session.role,
-      userId: session.userId,
-    });
-    const violations: string[] = [];
-    let requestLines = 0;
+  if (resolvedTableName && dynamo.healthStatus === "healthy") {
+    try {
+      const data = await listLiveDashboardData(
+        resolvedTableName,
+        {
+          orgId: session.orgId,
+          role: session.role,
+          userId: session.userId,
+        },
+        {
+          entityTypes: ["COLLECTION_POINT", "INVENTORY", "REQUEST", "REQUEST_ITEM"],
+          includeAuditEvents: false,
+          includeClaimHistory: false,
+        }
+      );
+      const violations: string[] = [];
+      let requestLines = 0;
 
-    for (const inv of data.inventory) {
-      try {
-        assertInventoryInvariant(inv);
-      } catch (e) {
-        violations.push(
-          `${inv.collectionPointId}/${inv.itemType}: ${e instanceof Error ? e.message : "invalid"}`
-        );
-      }
-    }
-    for (const req of data.requests) {
-      for (const line of req.items) {
-        requestLines += 1;
+      for (const inv of data.inventory) {
         try {
-          assertRequestLineInvariant(line);
+          assertInventoryInvariant(inv);
         } catch (e) {
           violations.push(
-            `${req.id}/${line.itemType}: ${e instanceof Error ? e.message : "invalid"}`
+            `${inv.collectionPointId}/${inv.itemType}: ${e instanceof Error ? e.message : "invalid"}`
           );
         }
       }
-    }
+      for (const req of data.requests) {
+        for (const line of req.items) {
+          requestLines += 1;
+          try {
+            assertRequestLineInvariant(line);
+          } catch (e) {
+            violations.push(
+              `${req.id}/${line.itemType}: ${e instanceof Error ? e.message : "invalid"}`
+            );
+          }
+        }
+      }
 
-    invariantCheck = {
-      checked: true,
-      inventoryRecords: data.inventory.length,
-      requestLines,
-      violations,
-    };
+      invariantCheck = {
+        checked: true,
+        inventoryRecords: data.inventory.length,
+        requestLines,
+        violations,
+        error: null,
+      };
+    } catch {
+      invariantCheck = {
+        checked: false,
+        inventoryRecords: 0,
+        requestLines: 0,
+        violations: [],
+        error: "Invariant verification failed.",
+      };
+    }
   }
 
-  const cloudwatchMetrics = session
-    ? await fetchOperationalMetrics(session.orgId)
-    : null;
+  let overallStatus = deriveOverallHealth([
+    dynamo.healthStatus === "not-configured" ? "unavailable" : dynamo.healthStatus,
+    cognito.status,
+    s3.status,
+    cloudwatch.status,
+  ]);
+  if (
+    overallStatus === "healthy" &&
+    (!invariantCheck.checked || invariantCheck.violations.length > 0)
+  ) {
+    overallStatus = "degraded";
+  }
 
-  return NextResponse.json({
-    ok: dynamoStatus === "ACTIVE" && invariantCheck.violations.length === 0,
-    region,
-    dynamodb: {
-      tableName,
-      status: dynamoStatus,
-      billingMode,
-      gsi1Status,
-      error: dynamoError,
+  return NextResponse.json(
+    {
+      ok: overallStatus === "healthy",
+      status: overallStatus,
+      region,
+      dynamodb: {
+        // Mask raw internal table name while preserving schema compatibility.
+        tableName: resolvedTableName ? "tenant-table" : "unconfigured",
+        status: dynamo.status,
+        healthStatus: dynamo.healthStatus,
+        billingMode: dynamo.billingMode,
+        gsi1Status: dynamo.gsi1Status,
+        error: dynamo.error,
+      },
+      cognito: {
+        configured: cognito.configured,
+        reachable: cognito.reachable,
+        status: cognito.status,
+        userPoolId: null, // Do not expose Cognito pool identifier.
+        error: cognito.error,
+      },
+      s3Archive: {
+        configured: s3.configured,
+        reachable: s3.reachable,
+        status: s3.status,
+        bucket: null, // Do not expose bucket identifier.
+        privateAccessBlocked: s3.privateAccessBlocked,
+        error: s3.error,
+      },
+      cloudwatch: {
+        configured: cloudwatch.configured,
+        status: cloudwatch.status,
+        namespace: CLOUDWATCH_NAMESPACE,
+        metricsLast3h: cloudwatch.metricsLast3h,
+        error: cloudwatch.error,
+      },
+      security: {
+        httpOnlyCookies: true,
+        csrfProtection: true,
+        rbacRoles: ["coordinator", "volunteer"],
+        orgIsolation: null, // A status endpoint cannot certify tenant isolation.
+        sessionRevocationInDynamo: true,
+      },
+      invariants: invariantCheck,
+      checkedAt: new Date().toISOString(),
     },
-    cognito: {
-      configured: Boolean(cognitoPoolId && process.env.COGNITO_CLIENT_ID),
-      userPoolId: cognitoPoolId,
-    },
-    s3Archive: {
-      configured: Boolean(process.env.S3_ARCHIVE_BUCKET),
-      bucket: process.env.S3_ARCHIVE_BUCKET || null,
-      privateAccessBlocked: null, // Bucket public-access settings have not been queried.
-    },
-    cloudwatch: {
-      namespace: "BlanketRun/Operations",
-      metricsLast3h: cloudwatchMetrics,
-    },
-    security: {
-      httpOnlyCookies: true,
-      csrfProtection: true,
-      rbacRoles: ["coordinator", "volunteer"],
-      orgIsolation: null, // A status endpoint cannot certify tenant isolation.
-      sessionRevocationInDynamo: true,
-    },
-    invariants: invariantCheck,
-    checkedAt: new Date().toISOString(),
-  });
+    {
+      status: 200,
+      headers: { "Cache-Control": "no-store" },
+    }
+  );
 }
