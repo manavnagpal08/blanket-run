@@ -1,87 +1,93 @@
-# RELAY – The Blanket Run
+# RELAY — The Blanket Run
 
-> **Connecting resources. Coordinating relief.**
+**Connecting donated winter supplies with the people who need them.**
 
-**RELAY – The Blanket Run** is a volunteer coordination application for winter blanket and jacket distribution, built with Next.js (App Router, TypeScript, Tailwind CSS) and AWS services (Amazon DynamoDB, Amazon Cognito, Amazon S3, Amazon CloudWatch, and AWS Amplify).
+[Try the app](https://blanket-run-1gobed.amplify.app/) · [Demo script](DEMO_SCRIPT.md) · [Submission writeup](SUBMISSION_WRITEUP.md) · [Production review](PRODUCTION_REVIEW.md)
 
-**Hosted Demo (Fictional Data):** https://blanket-run-1gobed.amplify.app  
-For local development, run `npm run dev` and open `http://127.0.0.1:3000/login`. Demo credentials are stored strictly in the ignored local `.env.local` file (`DEMO_TEST_PASSWORD` / Cognito test users) and must never be committed or published.
+RELAY helps volunteer coordinators see available blankets and jackets, prioritize shelter requests, and track pickups and deliveries. It was built for the Winter Hacks Blanket Run brief: prevent two volunteers from claiming the same stock, and handle a shelter's needs changing while supplies are already on the way.
 
-> **Release status:** The application implements organisation-level data isolation, atomic DynamoDB inventory transactions, API idempotency with expiry, live AWS health checks, and distributed rate limiting. It remains a **fictional-data demonstration**; further production work, including independent security review and legacy indexing, is listed in [`PRODUCTION_REVIEW.md`](PRODUCTION_REVIEW.md). AWS Budgets sends email alerts only and does not enforce a hard spending ceiling.
+> **Hackathon demonstration:** Practice data and demonstration organizations are fictional. This project has not undergone an independent security review and is not yet ready for real relief operations. See [limitations](#limitations-and-next-steps).
 
----
+## The problem
 
-## Core Technical Capabilities
+Imagine a shelter needs 14 blankets. Four are already reserved for a volunteer who has picked them up, and two have been delivered. If the shelter now asks for only five, the coordinator cannot simply replace 14 with five: **six blankets have already been committed**. Meanwhile, two volunteers might try to reserve the same remaining stock.
 
-1. **Sample Mode & Live AWS Mode**
-   - Separates in-memory fictional sample data from live Amazon DynamoDB persistence.
-2. **Organisation-Level Data Isolation**
-   - Derives `orgId`, `userId`, and `role` exclusively from verified server-side Cognito/session state — never from client-supplied payloads or headers.
-   - Routes each organisation to its own DynamoDB business table via server-only `ORG_TABLE_MAP` (`src/lib/db/tenant-table.ts`), distinct from the shared auth/control table (`DYNAMODB_TABLE_NAME`).
-   - Enforces `orgId` ownership checks and atomic conditional expressions (`ConditionCheck` / `ConditionExpression`) across all reads and transactional mutations (`src/lib/db/tenant-scope.ts`), rejecting unscoped records in strict multi-organisation mode.
-3. **Atomic Claims, Receipts & Reconciliation (`TransactWriteItems`)**
-   - Reserves collection-point inventory (`available >= qty`) and shelter demand (`outstanding >= qty`) atomically in a single conditional DynamoDB transaction.
-   - Enforces conditional lifecycle transitions: `CLAIMED → PICKED_UP → DELIVERED` and `CLAIMED → CANCELLED`.
-   - Supports coordinator-only incremental partial receipts (`POST /api/claims/[id]/receipt`) and full reconciliation of unreceived stock (`POST /api/claims/[id]/reconcile`) returning units to stock or recording write-offs atomically while keeping invariants balanced.
-   - Enforces SHA-256 payload-bound idempotency (`IDEMPOTENCY#`, `RECEIPT_OPERATION#`, `RECONCILE#`) with 7-day `expiresAt` timestamps, exact replay responses, and `409 Conflict` rejection on mismatched payloads or expired keys.
-4. **Changed-Need-During-Delivery**
-   - Applies increases or valid reductions (`proposedRequested >= reserved + fulfilled`) atomically with conditional checks on `reserved`, `fulfilled`, and `updatedAt`.
-   - Flags reductions below committed quantities for coordinator review without altering stock, demand, or active claims.
-5. **Distributed Abuse Protection**
-   - Replaces process-local in-memory limiting across all API routes with atomic fixed-window DynamoDB counters (`RATE_LIMIT#` and `LOGIN_RATE#`) on the shared auth/control table (`src/lib/security/rate-limit.ts`, `src/lib/security/login-limiter.ts`).
-   - Fails closed (`503 Service Unavailable`) if rate-limit storage is unavailable, ignores spoofed leftmost `X-Forwarded-For` headers by default, and returns consistent HTTP `429` responses with `Retry-After` and `Cache-Control: no-store`.
-6. **Actual AWS Health Verification (`GET /api/health`)**
-   - Coordinator-only endpoint (`src/lib/aws/health-checks.ts`) executing read-only connectivity probes with a `4000ms` timeout against the tenant-resolved DynamoDB table (`DescribeTable`), Cognito JWKS endpoint, the organisation's S3 archive prefix, and CloudWatch (`GetMetricData` when enabled).
-   - Reports distinct `healthy`, `degraded`, `unavailable`, and `not-configured` states while masking raw identifiers and sanitizing AWS errors.
-7. **Observability & Query Efficiency**
-   - Single-line structured JSON logs (`src/lib/observability/logger.ts`) with validated `X-Correlation-Id` propagation, recursive PII/secret redaction, and safe DynamoDB transaction cancellation codes.
-   - Optional CloudWatch custom metrics (`ENABLE_CLOUDWATCH_METRICS === "true"`) and reusable log-filter alarm definitions (`RECOMMENDED_CLOUDWATCH_ALARMS` in `src/lib/aws/telemetry.ts`).
-   - Populates existing `GSI1PK` / `GSI1SK` keys on all new `INVENTORY`, `REQUEST`, `REQUEST_ITEM`, and `CLAIM` writes (alongside existing `COLLECTION_POINT` and `SHELTER` records), adds server-side `FilterExpression` / `ProjectionExpression` on remaining scans, eliminates wasted scans on non-conflicting need updates, and provides org-bound cursor pagination (`src/lib/db/query-helpers.ts`, optional `?claimsLimit` / `?claimsCursor` on `GET /api/dashboard`).
+RELAY makes those situations visible and protects the inventory accounting. It helps a coordinator decide what to do; it does not contact the volunteer automatically.
 
----
+## Try the demo
 
-## AWS Architecture
+1. Open the [hosted app](https://blanket-run-1gobed.amplify.app/) and select **Try the demo**. No account is needed for this in-browser practice mode.
+2. In **Tonight’s needs**, inspect the available stock, outstanding needs, reservations, deliveries, and the shared-stock plan. Select a request to see why it was ranked and what stock could cover it.
+3. Select **Riverbend Overnight Shelter (Sample)**. Under **Adjust requested need**, choose blankets, enter **5**, and select **Propose Need**. Open **Needs attention**: the app flags the proposed reduction because four blankets are reserved and two have already been delivered.
+4. Open **Deliveries** and **Collection Points** to inspect the fictional pickup, completed delivery, and stock totals.
 
-| Service | Usage | Status |
-| --- | --- | --- |
-| **Amazon DynamoDB** | Single-table auth/control table (`SESSION#`, `MEMBERSHIP#`, `LOGIN_RATE#`, `RATE_LIMIT#`) + separate per-organisation business tables via `ORG_TABLE_MAP` | Implemented in code; requires `expiresAt` TTL & legacy `GSI1` backfill in AWS |
-| **Amazon Cognito** | Server-side JWT verification (`jose`) against pool JWKS, `USER_PASSWORD_AUTH` login flow, revocable HttpOnly sessions, double-submit CSRF | Implemented in code; pool/client managed in Amplify env |
-| **Amazon S3** | Org-prefixed shift handoff archive (`handoffs/<orgId>/...`) with SSE-AES256 and short-lived presigned downloads (`src/lib/aws/s3-archive.ts`) | Implemented & configurable via `S3_ARCHIVE_BUCKET` |
-| **Amazon CloudWatch** | Structured JSON logs on stdout/stderr; optional custom metrics (`BlanketRun/Operations`) gated by `ENABLE_CLOUDWATCH_METRICS` | Implemented; log filters, alarms & retention configured in AWS |
-| **AWS Amplify** | Next.js SSR build & hosting (`amplify.jsonc`, auto-deploys from `master`) | Configured for `https://blanket-run-1gobed.amplify.app` |
+Practice data is held in memory and resets on refresh. **Your organisation** switches to authenticated live AWS data; it is separate from practice data and requires a provisioned account. The optional live seed action adds fictional records on every use, is not a reset, and can leave partial records if it fails. Use it only in an isolated demo organization.
 
-### DynamoDB Entity Key Schema (Business Tables)
-- `COLLECTION_POINT#<id>` / `METADATA` (`GSI1PK=ORG#<orgId>`, `GSI1SK=COLLECTION_POINT#<id>`)
-- `COLLECTION_POINT#<id>` / `INVENTORY#<itemType>` (`GSI1PK=ORG#<orgId>`, `GSI1SK=INVENTORY#<cpId>#<itemType>` on new writes)
-- `SHELTER#<id>` / `METADATA` (`GSI1PK=ORG#<orgId>`, `GSI1SK=SHELTER#<id>`)
-- `REQUEST#<id>` / `METADATA` (`GSI1PK=ORG#<orgId>`, `GSI1SK=REQUEST#<id>` on new writes)
-- `REQUEST#<id>` / `ITEM#<itemType>` (`GSI1PK=ORG#<orgId>`, `GSI1SK=REQUEST_ITEM#<reqId>#<itemType>` on new writes)
-- `CLAIM#<id>` / `METADATA` (`GSI1PK=ORG#<orgId>`, `GSI1SK=CLAIM#<id>` on new writes)
-- `IDEMPOTENCY#<key>`, `RECEIPT_OPERATION#<opId>`, `RECONCILE#<opId>` / `METADATA` (`expiresAt` 7-day TTL)
+## What the app does
 
----
+| Workflow | Behavior |
+| --- | --- |
+| Tonight’s needs | Ranks requests using urgency and deadlines, explains the ordering, and flags stale or overdue requests. |
+| Shared-stock plan | Estimates coverage across requests while counting available stock once. It is a snapshot suggestion, not a reservation or route. |
+| Pickup claims | Reserves inventory and outstanding shelter demand together with conditional DynamoDB transactions. Competing claims cannot both reserve the same units. |
+| Delivery tracking | Tracks claimed, picked-up, delivered, and cancelled pickups. Coordinators can record partial receipts and reconcile the remainder as returned or written off. |
+| Changed needs | A reduction below reserved plus fulfilled quantities becomes a coordinator-review item. For picked-up stock, the coordinator must contact the volunteer manually. |
+| Organization access | Cognito-backed users have coordinator or volunteer roles. Live requests use a server-derived organization identity and organization-specific business table. |
+| Handoff and health | Coordinators can archive a shift handoff to S3 and inspect configured AWS health checks. |
 
-## Local Development
+Receipts are self-reported and do not independently prove delivery. The app does not automatically send volunteer notifications, reroute deliveries, calculate distances, or provide route optimization.
 
-1. Authenticate your local AWS CLI session (never store AWS credentials in `.env` or Git):
-   ```powershell
-   aws login --remote
-   ```
-2. Ensure required DynamoDB tables exist in your AWS region (default `us-east-1`).
-3. If `.env.local` does not exist, copy `.env.example` to `.env.local` and configure required values without overwriting existing local credentials:
-   ```powershell
-   if (-not (Test-Path .env.local)) { Copy-Item .env.example .env.local }
-   ```
-4. Install dependencies and start the loopback dev server:
-   ```powershell
-   npm install
-   npm run dev
-   ```
-   Open `http://127.0.0.1:3000`.
+## Architecture
 
----
+```mermaid
+flowchart TD
+    U[Coordinator or volunteer] --> UI[Next.js interface]
+    UI -->|Practice mode| SAMPLE[In-memory fictional data]
+    UI -->|HTTPS: live mode| APP[Next.js API routes on AWS Amplify]
+    APP --> AUTH[Amazon Cognito sign-in]
+    APP --> CONTROL[(DynamoDB control table: sessions, memberships, rate limits)]
+    APP -->|Verified organization selects table| TENANT[(Organization DynamoDB table: stock, requests, claims)]
+    APP --> S3[Amazon S3: scoped shift handoff archives]
+    APP --> CW[Amazon CloudWatch: logs and alarm]
+    GH[GitHub master] -->|Push triggers deployment| APP
+```
 
-## Verification Commands
+**Live request flow:** A user signs in through Cognito. The server verifies identity and membership, issues a session, derives the user's role and organization server-side, and chooses the organization's configured business table. API routes validate inputs and authorize operations before reading or writing data. The client does not choose its own organization table.
+
+**Inventory flow:** When a volunteer claims items, DynamoDB conditional transaction checks protect both available stock and outstanding demand. The operation succeeds as a whole or fails without a partial reservation. Supported idempotency keys help prevent a retry from creating a second reservation. Claim and receipt history support tracking, while discrepancies require coordinator action.
+
+**AWS services:**
+
+- **Amplify:** HTTPS hosting and automatic deployment from the repository's `master` branch.
+- **Cognito:** Authentication for provisioned coordinator and volunteer accounts.
+- **DynamoDB:** Separate control and organization business tables, conditional writes, transactional claims, sessions, and rate-limit counters.
+- **S3:** Organization-prefixed shift handoff snapshots and short-lived download links.
+- **CloudWatch:** Application logs and a log-based transaction-failure alarm; custom application metrics are optional.
+
+## Data and safety model
+
+For each item type, inventory tracks **available**, **reserved**, **delivered**, and any **written-off** quantities. A request tracks **requested**, **reserved**, and **fulfilled** quantities. The UI presents outstanding demand separately from stock and reservations.
+
+The API validates whole-number quantities, unique item types, time zones, and ISO timestamps with an offset. Server-side authorization checks roles and organization scope. Sessions use HttpOnly cookies, mutations use CSRF protection, and DynamoDB-backed rate limits apply to live routes. These controls reduce risk; they are not a substitute for an independent review.
+
+## Run locally
+
+Prerequisites: Node.js and npm, plus AWS credentials and configured resources for **live mode**. Fictional practice mode is available without writing to AWS. Do not commit credentials or `.env.local`.
+
+```powershell
+npm ci
+npm run dev
+```
+
+Open `http://127.0.0.1:3000` and choose **Try the demo**. For live mode, copy `.env.example` to `.env.local` if it does not already exist and configure the required Cognito, DynamoDB, session, and organization settings. The AWS SDK uses the standard AWS credential chain; see [DEPLOYMENT.md](DEPLOYMENT.md) and [SECURITY_IMPLEMENTATION.md](SECURITY_IMPLEMENTATION.md) for setup and access boundaries.
+
+```powershell
+if (-not (Test-Path .env.local)) { Copy-Item .env.example .env.local }
+```
+
+`SESSION_SECRET` and other sensitive values must remain server-side. The public live setup needs verified memberships and separate organization tables; simply filling in `.env.example` does not provision those AWS resources.
+
+## Test and build
 
 ```powershell
 npm run typecheck
@@ -89,13 +95,50 @@ npm test
 npm run build
 ```
 
-Note: Several integration tests (`authz.test.ts`, `changed-need.test.ts`, `claims.test.ts`, `partial-receipts.integration.test.ts`, `repository.test.ts`) require active AWS credentials and `DEMO_TEST_PASSWORD` in `.env.local`; `tenant-isolation.integration.test.ts` is opt-in (`RUN_TENANT_INTEGRATION=1`). On Windows inside OneDrive folders where Turbopack junctions can fail with `os error 5`, use `npx next build --webpack`.
+Some integration tests create and clean up test records in AWS and require valid local credentials and demo test configuration. The organization-isolation integration test is opt-in because it creates two temporary on-demand DynamoDB tables:
 
----
+```powershell
+$env:RUN_TENANT_INTEGRATION = "1"
+npx vitest run src/lib/db/tenant-isolation.integration.test.ts
+Remove-Item Env:RUN_TENANT_INTEGRATION
+```
 
-## Technical Documents
+For the competing-claims integration test used in the demo:
 
-- [`SECURITY_IMPLEMENTATION.md`](SECURITY_IMPLEMENTATION.md) — Current security controls and deployment verification requirements
-- [`PRODUCTION_REVIEW.md`](PRODUCTION_REVIEW.md) — Deployment review, completed hardening, and remaining operational work
-- [`DEPLOYMENT.md`](DEPLOYMENT.md) — Amplify deployment workflow and pre-push checks
-- [`ORGANIZATION_ISOLATION_PLAN.md`](ORGANIZATION_ISOLATION_PLAN.md) · [`HTTPS_DEPLOYMENT_PLAN.md`](HTTPS_DEPLOYMENT_PLAN.md)
+```powershell
+npx vitest run src/lib/db/claims.test.ts
+```
+
+The latest full run after the validation and seed update passed **131 tests**, with one opt-in test skipped. The organization-isolation integration test passed separately on AWS during the preceding release. Tests and real AWS configuration can change, so rerun them before relying on a new version.
+
+## Repository guide
+
+```text
+src/app/                 Pages, workspace routes, and server API endpoints
+src/components/          Coordinator and volunteer interface components
+src/lib/db/              DynamoDB repository, tenant scope, claims and receipts
+src/lib/auth/            Session and authentication helpers
+src/lib/security/        Membership, authorization, CSRF and rate limiting
+src/lib/coverage.ts      Request ranking and coverage calculations
+src/lib/shift-plan.ts    Shared-stock planning calculations
+src/lib/sample-data.ts   Fictional in-memory practice scenario
+src/lib/aws/             S3 archive, health checks and CloudWatch helpers
+scripts/                 Repository audit utilities
+```
+
+Tests live alongside the modules they exercise. See [WORKSPACE_CODE_GUIDE.md](WORKSPACE_CODE_GUIDE.md) for the UI structure, [DEPLOYMENT.md](DEPLOYMENT.md) for deployment, and [PRODUCTION_REVIEW.md](PRODUCTION_REVIEW.md) for current operational gaps.
+
+## Demo and submission
+
+The [demo script](DEMO_SCRIPT.md) provides a timed walkthrough of the practice scenario, delivery workflow, live AWS health view, and competing-claims test. Record a video under three minutes, upload it as public or unlisted on YouTube, and check the link while signed out. Add that link to the [submission writeup](SUBMISSION_WRITEUP.md) before submitting the public repository, writeup, and video.
+
+## Limitations and next steps
+
+- An independent security review, routine restore drills, session-secret rotation, and a defined archive-retention policy remain necessary before real-world use.
+- The live seed action is not atomic or idempotent. Dashboard and some changed-need reads still use scans; legacy indexing and larger-scale performance need further work.
+- The SNS alarm email subscription must be confirmed by its recipient before email alerts can be delivered.
+- Fictional sample labels and self-reported receipts are not evidence of real-world impact or independently verified deliveries.
+
+## Tools and credits
+
+Built with **Antigravity** and **OpenAI Codex**, using Next.js, React, TypeScript, Tailwind CSS, Zod, Vitest, AWS SDK for JavaScript, and the AWS services listed above. Team members should add any further tools, assets, and required credits used in their contribution.
