@@ -28,6 +28,7 @@ Earlier live smoke tests (18 December 2026) verified sign-in, north/south table 
 9. **Cost governance:** The configured $3 monthly AWS Budget sends email alerts (50%, 80%, forecasted 100%) only — it is **not** a hard spending cap.
 10. **Legacy code cleanup (later):** The legacy `LOCAL_DEMO_PASSWORD` path (`src/proxy.ts` / `src/lib/security/session-store.ts`), unused groundwork modules (`organization-membership.ts`, `policy.ts`), and `aws-jwt-verify` can be retired after confirming local dev rollback needs.
 11. **Live demo seeding:** The coordinator-only seed action adds fictional records each time and is not atomic across the entire dataset. A failed run can leave partial data; use an isolated demo organization and do not treat the action as a reset. An idempotent, transactional seed workflow remains future work.
+12. **Account onboarding:** Requests and requested roles are unverified until a coordinator checks the person out of band. Approval creates the Cognito account and membership in several steps, so a failed approval is marked `NEEDS_ADMIN_REVIEW` and must be repaired manually; it is not safe to blindly retry. The application role has `AdminCreateUser` and `AdminAddUserToGroup` on the configured Cognito pool only. The full invitation email flow should be monitored and independently security-reviewed before real-world use.
 
 ## Known Scalability Limits
 - `listLiveDashboardData` remains a filtered/projected `ScanCommand` until legacy rows are backfilled with `GSI1PK`/`GSI1SK`.

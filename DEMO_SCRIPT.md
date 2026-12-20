@@ -4,7 +4,7 @@ Record under three minutes. All names and quantities are fictional. Practice mod
 
 ## Before recording
 
-1. Open https://blanket-run-1gobed.amplify.app/ and choose **Try the demo**. Refresh for the initial fictional data. Increase browser zoom if needed for legibility.
+1. Open https://blanket-run-1gobed.amplify.app/ and choose **Try the fictional demo**. Refresh for the initial fictional data. Increase browser zoom if needed for legibility.
 2. In a separate browser window, sign in as the coordinator *before* recording; keep credentials and any password manager popup off screen. Open the live dashboard and the coordinator's Activity & system details view. Check that the live data is fictional.
 3. Run `npx vitest run src/lib/db/claims.test.ts` with valid local AWS credentials and leave the result visible if you plan to show concurrency evidence. Rehearse first; do not claim to show a race if you only show a test result.
 4. Record the screen and your own narration. Do not show AWS account IDs, credentials, or real organization data.
@@ -35,7 +35,7 @@ Record under three minutes. All names and quantities are fictional. Practice mod
 
 ## 2:05–2:30 — Real AWS and concurrency evidence
 
-**Show:** Switch to the already-signed-in **Your organisation** window; show the live dashboard and Activity & system details / health status. Show the successful `claims.test.ts` result if you ran it; show the source test name if it is legible.
+**Show:** Switch to the already-signed-in organisation workspace window; show the live dashboard and Activity & system details / health status. Show the successful `claims.test.ts` result if you ran it; show the source test name if it is legible.
 
 **Say:** “The deployed app runs on AWS Amplify. Cognito handles sign-in, and DynamoDB stores the live data. A conditional transaction reserves stock and shelter demand together. This integration test exercises competing claims against AWS so the same units cannot be reserved twice.”
 

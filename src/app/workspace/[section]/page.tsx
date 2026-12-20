@@ -3,7 +3,7 @@ import { TonightsCoverageDashboard } from "@/components/TonightsCoverageDashboar
 import { isWorkspaceSection, WORKSPACE_SECTIONS } from "@/lib/workspace-navigation";
 
 export function generateStaticParams() {
-  return Object.keys(WORKSPACE_SECTIONS).filter((section) => section !== "coverage").map((section) => ({ section }));
+  return Object.keys(WORKSPACE_SECTIONS).map((section) => ({ section }));
 }
 
 export default async function WorkspacePage({ params }: { params: Promise<{ section: string }> }) {

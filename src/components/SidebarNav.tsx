@@ -78,6 +78,12 @@ export function SidebarNav({
       show: mode === "live" && authUser?.role === "coordinator",
     },
     {
+      id: "team",
+      label: "Account requests",
+      icon: <LockIcon className="h-4 w-4" />,
+      show: mode === "live" && authUser?.role === "coordinator",
+    },
+    {
       id: "audit",
       label: "Activity & system details",
       badge: counts.audit,

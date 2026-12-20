@@ -84,6 +84,7 @@ export async function POST(request: Request) {
 
     const cognito = new CognitoIdentityProviderClient({ region });
     let idToken: string | undefined;
+    let challenge: { session: string; username: string } | undefined;
     try {
       const authRes = await cognito.send(
         new InitiateAuthCommand({
@@ -96,9 +97,16 @@ export async function POST(request: Request) {
         })
       );
       idToken = authRes.AuthenticationResult?.IdToken;
+      if (authRes.ChallengeName === "NEW_PASSWORD_REQUIRED" && authRes.Session) {
+        const required = authRes.ChallengeParameters?.requiredAttributes;
+        if (required && required !== "[]") throw new Error("Additional account attributes required.");
+        challenge = { session: authRes.Session, username: authRes.ChallengeParameters?.USER_ID_FOR_SRP || email };
+      }
     } catch {
       throw new Error("UNAUTHORIZED: Invalid email or password.");
     }
+
+    if (challenge) return NextResponse.json({ challenge: "NEW_PASSWORD_REQUIRED", ...challenge }, { headers: { "Cache-Control": "no-store" } });
 
     if (!idToken) {
       throw new Error("UNAUTHORIZED: Authentication did not return an ID token.");

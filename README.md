@@ -16,12 +16,12 @@ RELAY makes those situations visible and protects the inventory accounting. It h
 
 ## Try the demo
 
-1. Open the [hosted app](https://blanket-run-1gobed.amplify.app/) and select **Try the demo**. No account is needed for this in-browser practice mode.
+1. Open the [hosted app](https://blanket-run-1gobed.amplify.app/) and select **Try the fictional demo**. No account is needed for this in-browser practice mode.
 2. In **Tonight’s needs**, inspect the available stock, outstanding needs, reservations, deliveries, and the shared-stock plan. Select a request to see why it was ranked and what stock could cover it.
 3. Select **Riverbend Overnight Shelter (Sample)**. Under **Adjust requested need**, choose blankets, enter **5**, and select **Propose Need**. Open **Needs attention**: the app flags the proposed reduction because four blankets are reserved and two have already been delivered.
 4. Open **Deliveries** and **Collection Points** to inspect the fictional pickup, completed delivery, and stock totals.
 
-Practice data is held in memory and resets on refresh. **Your organisation** switches to authenticated live AWS data; it is separate from practice data and requires a provisioned account. The optional live seed action adds fictional records on every use, is not a reset, and can leave partial records if it fails. Use it only in an isolated demo organization.
+Practice data is held in memory and resets on refresh. **Sign in** opens the separate live workspace; it is separate from practice data and requires a provisioned account. The optional live seed action adds fictional records on every use, is not a reset, and can leave partial records if it fails. Use it only in an isolated demo organization.
 
 ## What the app does
 
@@ -36,6 +36,12 @@ Practice data is held in memory and resets on refresh. **Your organisation** swi
 | Handoff and health | Coordinators can archive a shift handoff to S3 and inspect configured AWS health checks. |
 
 Receipts are self-reported and do not independently prove delivery. The app does not automatically send volunteer notifications, reroute deliveries, calculate distances, or provide route optimization.
+
+## Join an organisation
+
+A new volunteer or coordinator can open **Sign up**, provide the organisation code, name, email, and requested role, and submit the request. Submitting does not create an account or grant access. A signed-in coordinator opens **Account requests**, independently verifies the person's identity and role, and approves the request. Cognito then sends a temporary password by email; the invitee signs in and chooses a permanent password. Existing coordinators or administrators supply the organisation code. New organisations still require administrator provisioning.
+
+Requests expire after 30 days. Email delivery and external identity verification depend on AWS and the organisation; approvals that fail partway require administrator review and must not be blindly retried.
 
 ## Architecture
 
@@ -109,7 +115,7 @@ For the competing-claims integration test used in the demo:
 npx vitest run src/lib/db/claims.test.ts
 ```
 
-The latest full run after the validation and seed update passed **131 tests**, with one opt-in test skipped. The organization-isolation integration test passed separately on AWS during the preceding release. Tests and real AWS configuration can change, so rerun them before relying on a new version.
+The latest full run after the validation and seed update passed **144 tests**, with one opt-in test skipped. The organization-isolation integration test passed separately on AWS during the preceding release. Tests and real AWS configuration can change, so rerun them before relying on a new version.
 
 ## Repository guide
 

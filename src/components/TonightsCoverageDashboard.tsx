@@ -37,9 +37,9 @@ import {
 } from "./AwsInspectorRail";
 import { AlertIcon, ClockIcon, DatabaseIcon, PackageIcon, ShieldIcon, TruckIcon } from "./Icons";
 import { WorkspaceHeader } from "./WorkspaceHeader";
-import { SignInForm } from "./SignInForm";
 import { TonightsNeedsOverview } from "./TonightsNeedsOverview";
 import { ManageWorkspace } from "./ManageWorkspace";
+import { AccessRequests } from "./AccessRequests";
 import { CollectionPoints } from "./CollectionPoints";
 import { PracticeDeliveries } from "./PracticeDeliveries";
 import { ExceptionQueue } from "./ExceptionQueue";
@@ -97,17 +97,17 @@ function formatDateTime(iso: string, timeZone: string): string {
 }
 
 
-export function TonightsCoverageDashboard({ initialSection = "coverage" }: { initialSection?: NavTab }) {
+export function TonightsCoverageDashboard({ initialSection = "coverage", initialMode = "live" }: { initialSection?: NavTab; initialMode?: DataMode }) {
   const receiptOperationIds = useRef<Record<string, string>>({});
   const claimOperationIds = useRef<Record<string, string>>({});
-  const [mode, setMode] = useState<DataMode>("sample");
+  const mode = initialMode;
   const [activeTab, setActiveTab] = useState<NavTab>(initialSection);
   const navigateTo = useCallback((section: NavTab) => {
-    const path = workspacePath(section);
+    const path = workspacePath(section, mode);
     if (window.location.pathname !== path) window.history.pushState(null, "", path);
     setActiveTab(section);
     window.scrollTo({ top: 0, behavior: "auto" });
-  }, []);
+  }, [mode]);
   useEffect(() => {
     const onPopState = () => setActiveTab(sectionFromPath(window.location.pathname));
     window.addEventListener("popstate", onPopState);
@@ -118,8 +118,6 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
   const [healthLoading, setHealthLoading] = useState(false);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [authUser, setAuthUser] = useState<AuthUserView | null>(null);
-  const [loginEmail, setLoginEmail] = useState("");
-  const [loginPassword, setLoginPassword] = useState("");
   const [auditEvents, setAuditEvents] = useState<AuditEventView[]>([]);
   const [viewerRole, setViewerRole] = useState<"coordinator" | "volunteer" | null>(null);
   const [viewerSubject, setViewerSubject] = useState<string | null>(null);
@@ -263,16 +261,17 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
           setAuthUser(data.user);
           setViewerRole(data.user.role);
           setViewerSubject(data.user.userId);
-          setMode("live");
+        } else if (active && initialMode === "live") {
+          window.location.replace("/login");
         }
       } catch {
-        // Stay in Sample Sandbox if /api/auth/me is unreachable
+        // The sign-in link remains available if the session check is unreachable.
       }
     })();
     return () => {
       active = false;
     };
-  }, []);
+  }, [initialMode]);
 
   const fetchHealth = useCallback(async () => {
     setHealthLoading(true);
@@ -1312,34 +1311,6 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
     }
   }
 
-  async function handleLogin(e: React.FormEvent) {
-    e.preventDefault();
-    setSubmitting(true);
-    setLiveError(null);
-    setActionMessage(null);
-    try {
-      const res = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: loginEmail, password: loginPassword }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Sign-in failed");
-      }
-      setLoginPassword("");
-      setAuthUser(data.user);
-      setViewerRole(data.user.role);
-      setViewerSubject(data.user.userId);
-      setActionMessage(`Signed in as ${data.user.email} (${data.user.role}, ${data.user.orgId}).`);
-      await fetchLiveDashboard();
-    } catch (err) {
-      setLiveError(err instanceof Error ? err.message : "Sign-in failed");
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
   async function handleLogout() {
     const csrf = getCsrfTokenFromCookie();
     try {
@@ -1359,6 +1330,7 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
     setLiveClaims([]);
     setAuditEvents([]);
     setActionMessage("Signed out.");
+    window.location.assign("/");
   }
 
   function ensureRecentSnapshot(): boolean {
@@ -1404,7 +1376,7 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
             >
               <button
                 type="button"
-                onClick={() => setMode("live")}
+                onClick={() => window.location.assign("/workspace/coverage")}
                 className={`btn-tactile rounded-lg px-3 py-1.5 text-xs font-semibold ${focusRing} ${
                   mode === "live"
                     ? "bg-stone-900 text-white"
@@ -1415,7 +1387,7 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
               </button>
               <button
                 type="button"
-                onClick={() => setMode("sample")}
+                onClick={() => window.location.assign("/demo")}
                 className={`btn-tactile rounded-lg px-3 py-1.5 text-xs font-semibold ${focusRing} ${
                   mode === "sample"
                     ? "bg-amber-600 text-white"
@@ -1557,9 +1529,11 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
         ))}
 
         {mode === "live" && !authUser && !liveLoading && (
-          <div className="mb-8">
-            <SignInForm email={loginEmail} password={loginPassword} onEmailChange={setLoginEmail} onPasswordChange={setLoginPassword} onSubmit={handleLogin} submitting={submitting} />
-          </div>
+          <section className="mb-8 rounded-2xl border border-stone-200 bg-white p-6">
+            <h2 className="text-lg font-bold">Sign in to your organisation</h2>
+            <p className="mt-2 text-sm text-stone-600">Sign in to see saved data, or try the fictional demo without an account.</p>
+            <div className="mt-4 flex flex-wrap gap-3"><a href="/login" className="rounded-xl bg-emerald-900 px-5 py-2.5 text-sm font-semibold text-white">Sign in</a><a href="/signup" className="rounded-xl border border-stone-300 px-5 py-2.5 text-sm font-semibold">Request access</a><a href="/demo" className="rounded-xl border border-stone-300 px-5 py-2.5 text-sm font-semibold">Try the demo</a></div>
+          </section>
         )}
 
         {/* Inline Feedback Banners */}
@@ -1668,8 +1642,11 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
         {mode === "live" && viewerRole === "coordinator" && (
           <div hidden={activeTab !== "manage"}>
             <ManageWorkspace points={livePoints} shelters={liveShelters} submitting={submitting} postJson={postJson} onSuccess={setActionMessage} />
+
           </div>
         )}
+
+        {mode === "live" && viewerRole === "coordinator" && authUser && activeTab === "team" && <AccessRequests orgId={authUser.orgId} />}
 
         {/* Requests that need attention (Live & Interactive Sample Sandbox) */}
         {(mode === "sample" || viewerRole === "coordinator") &&
@@ -1763,7 +1740,7 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
               onRunIdempotencyReplay={() => void handleRunIdempotencyReplay()}
               onTriggerSampleException={handleTriggerSampleException}
               onResetSample={handleResetSample}
-              onSwitchToLive={() => setMode("live")}
+              onSwitchToLive={() => window.location.assign("/workspace/coverage")}
               onSeedLiveDemo={() => void handleSeedLiveDemo()}
               onArchiveToS3={() => void handleArchiveToS3()}
             />
