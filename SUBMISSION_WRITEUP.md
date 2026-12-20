@@ -1,25 +1,34 @@
-# Blanket Run — Winter Hacks Submission Writeup
+# RELAY — The Blanket Run
 
-## The Problem
-During winter relief drives, volunteer groups collect blankets and jackets at collection points while shelters report changing needs. When stock, requests, and pickups are tracked in separate chat messages, coordinators struggle to see which shelter has the most urgent uncovered need, two volunteers can accidentally claim the same stock, and a shelter's need can drop mid-route after a volunteer has already picked up supplies.
+## The problem
 
-## What Works
-- **Tonight's Coverage:** Ranks active requests deterministically (coordinator-set `urgent` first, earliest `neededBy`, oldest `createdAt`), flags requests unconfirmed for 24+ hours (`Needs reconfirmation`) without hiding them, and shows transparent `min(available, outstanding)` coverage math while keeping **Available**, **Reserved**, **Delivered**, and **Outstanding** totals separate.
-- **Atomic Claims & Delivery Transitions:** Volunteers reserve stock and shelter demand in one conditional DynamoDB `TransactWriteItems` call with SHA-256 idempotency keys (preventing double-booking on competing claims or retries) and conditional `CLAIMED → PICKED_UP → DELIVERED` / `CLAIMED → CANCELLED` transitions.
-- **Changed-Need-During-Delivery:** Coordinators can propose updated requested quantities (including `0`). If the new quantity is below `reserved + fulfilled`, the app refuses to corrupt accounting, persists a **"Coordinator review needed"** warning and audit event, and guides manual coordination for `PICKED_UP` claims (or cancellation of `CLAIMED` pickups).
-- **Clear Data Separation:** Fictional sample data (`Sample Demo`) is visibly separated from live AWS DynamoDB persistence (`Live AWS`).
-- **Partial receipts:** A coordinator records self-reported quantities received and optional discrepancy notes; unreceived items remain reserved until separately resolved. Cognito-backed volunteer claims are bound to the signed-in identity in the single-organization demo.
+On a winter relief run, a coordinator must connect donated blankets and jackets with shelters that need them tonight. Chat messages and spreadsheets can make it hard to tell what is still available, whether another volunteer has claimed it, or what to do when a shelter changes its request while a pickup is already underway.
 
-## How AWS DynamoDB Is Used
-All live entities live in a single on-demand (`PAY_PER_REQUEST`) DynamoDB table (`blanket-run`, `PK`/`SK`) in `us-east-1`:
-- `TransactWriteItems` with `ConditionExpression` checks (`available >= :qty`, `outstanding >= :qty`, `shelterId = :shelterId`, and `attribute_not_exists(PK)` on `IDEMPOTENCY#<key>`) ensures competing claims either reserve both stock and demand together or fail cleanly with zero partial writes.
-- Strongly consistent reads (`ConsistentRead: true`) and bounded retries handle simultaneous same-key retries.
-- Conditional `Update` / `TransactWriteItems` on `reserved`, `fulfilled`, and `updatedAt` protect need-change updates against concurrent claims or deliveries.
+## The solution
 
-## Current Limitations
-- **Single-organization local demo:** Cognito coordinator and volunteer roles and owner-bound volunteer claims are implemented. Multi-organization isolation and production-grade security remain unfinished; keep it local with fictional data. Partial receipts and discrepancy notes are self-reported; coordinators can account for the remainder as returned or written off.
-- No live volunteer notifications, route optimization, or maps are included.
+RELAY gives coordinators a shared view of collection-point stock, shelter requests and deliveries. Its priority view explains the order of requests, flags stale confirmations, and produces a shared-stock suggestion without counting the same available item twice. Volunteers can reserve a pickup and update its status; coordinators can record self-reported partial receipts and reconcile the remainder.
 
-## AI Coding Tools & Credits
-- Built with **Antigravity** for application scaffolding, DynamoDB implementation, tests and UI; **OpenAI Codex** assisted with planning, review and local demo security.
-- Built on Next.js, React, Tailwind CSS, Zod, Vitest, and AWS SDK for JavaScript v3.
+The distinguishing workflow is **changed need during a delivery**. If a proposed reduction is below the quantity already reserved and fulfilled, RELAY preserves the accounting and puts the request into coordinator review. For a picked-up delivery it identifies the affected claim and calls for manual coordination, rather than silently cancelling stock that is already in transit.
+
+## Where AWS fits
+
+- **AWS Amplify** hosts the HTTPS Next.js app and deploys updates from the repository.
+- **Amazon Cognito** supports sign-in and role-based coordinator and volunteer workflows.
+- **Amazon DynamoDB** stores live requests, stock, claims, and session/control data. Conditional transactions reserve stock and demand together, protecting against competing claims; idempotency handling protects supported retries.
+- **Amazon S3** stores organization-scoped shift handoff archives. CloudWatch provides operational logs and a transaction-failure alarm.
+
+The app separates in-browser fictional practice data from live AWS data. The hosted demo and its sample organizations are fictional. A real AWS integration test covers competing claims; an opt-in integration test also checks organization isolation using temporary tables.
+
+## Scope and limitations
+
+This is a hackathon demonstration, not a claim of production readiness. Priority and stock suggestions are decision support, not a route or safety recommendation. Receipts are self-reported; the app does not automatically notify or reroute a volunteer after a need change. It has not been independently security-reviewed; see `PRODUCTION_REVIEW.md` for operational limitations.
+
+## Links
+
+- App: https://blanket-run-1gobed.amplify.app/
+- Public repository: https://github.com/manavnagpal08/blanket-run
+- Demo video: **[Add the public or unlisted YouTube link after recording]**
+
+## Tools and credits
+
+Built with Antigravity and OpenAI Codex, with Next.js, React, TypeScript, Tailwind CSS, Zod, Vitest and the AWS SDK for JavaScript. Team members should verify this list and add any other tools, assets, licences or credits they used before submitting.

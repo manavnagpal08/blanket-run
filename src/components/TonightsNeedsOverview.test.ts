@@ -63,7 +63,8 @@ it("renders real sample totals across banner, summary cards, shared-stock plan, 
   expect(html).toContain("2 items");
   expect(html).toContain("Tonight’s shared-stock plan");
   expect(html).toContain("Allocation at a Glance");
-  expect(html).toContain("Nearest Collection Points");
+  expect(html).toContain("Collection Points");
+  expect(html).not.toContain("Nearest Collection Points");
   expect(html).toContain("30 blankets · 5 jackets available");
   expect(html).toContain("12 blankets · 6 jackets available");
   expect(html).toContain("Try an incoming donation");

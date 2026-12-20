@@ -7,7 +7,7 @@
 **Hosted Demo (Fictional Data):** https://blanket-run-1gobed.amplify.app  
 For local development, run `npm run dev` and open `http://127.0.0.1:3000/login`. Demo credentials are stored strictly in the ignored local `.env.local` file (`DEMO_TEST_PASSWORD` / Cognito test users) and must never be committed or published.
 
-> **Release status:** The application implements organisation-level data isolation, atomic DynamoDB inventory transactions, API idempotency with expiry, live-probe AWS health checks, DynamoDB-backed distributed rate limiting with safe proxy handling, query projections/pagination with `GSI1` write population, and structured redacted JSON logging. It remains a **fictional-data demonstration** until the deployment tasks listed in [`PRODUCTION_REVIEW.md`](PRODUCTION_REVIEW.md) (such as DynamoDB TTL activation, CloudWatch log alarms/retention, backups, and legacy `GSI1` backfill) are completed and verified against live AWS. AWS Budgets sends email alerts only and does not enforce a hard spending ceiling.
+> **Release status:** The application implements organisation-level data isolation, atomic DynamoDB inventory transactions, API idempotency with expiry, live AWS health checks, and distributed rate limiting. It remains a **fictional-data demonstration**; further production work, including independent security review and legacy indexing, is listed in [`PRODUCTION_REVIEW.md`](PRODUCTION_REVIEW.md). AWS Budgets sends email alerts only and does not enforce a hard spending ceiling.
 
 ---
 

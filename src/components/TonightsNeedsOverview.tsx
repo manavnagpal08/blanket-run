@@ -386,7 +386,7 @@ export function TonightsNeedsOverview({
           </section>
         </div>
 
-        {/* Right Rail: Allocation at a Glance + Nearest Collection Points */}
+        {/* Right Rail: Allocation at a Glance + Collection Points */}
         <aside className="space-y-3.5" aria-label="Allocation overview">
           {/* 5a. Allocation at a Glance */}
           <section className="overflow-hidden rounded-2xl border border-[#e6eadf] bg-white shadow-[0_1px_2px_rgba(20,40,25,0.03)]">
@@ -426,14 +426,14 @@ export function TonightsNeedsOverview({
             </dl>
           </section>
 
-          {/* 5b. Nearest Collection Points */}
+          {/* 5b. Collection Points */}
           <section className="overflow-hidden rounded-2xl border border-[#dfeadf] bg-white shadow-[0_1px_2px_rgba(20,40,25,0.03)]">
             <div className="flex items-center justify-between gap-2 border-b border-[#d4e7d6] bg-[#eef7ef] px-4 py-2.5">
               <div className="flex items-center gap-2">
                 <span className="flex h-6 w-6 items-center justify-center rounded-md bg-[#dcf0de] text-[#15803d]">
                   <MapPinIcon className="h-3.5 w-3.5" />
                 </span>
-                <h2 className="text-sm font-bold text-stone-900">Nearest Collection Points</h2>
+                <h2 className="text-sm font-bold text-stone-900">Collection Points</h2>
               </div>
             </div>
             <div className="divide-y divide-[#eef2ec]">
