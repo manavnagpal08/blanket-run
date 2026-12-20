@@ -6,8 +6,24 @@ import type {
   Shelter,
   ShelterRequest,
 } from "@/lib/types";
+import {
+  resolveCloudWatchDisplay,
+  resolveCognitoDisplay,
+  resolveDynamoDisplay,
+  resolveGsi1Display,
+  resolveS3Display,
+  type HealthDisplayTone,
+} from "@/lib/aws/health-status";
 import { InvariantAuditPanel } from "./InvariantAuditPanel";
 import type { AwsHealthSnapshot } from "./AwsInspectorRail";
+
+function lightToneText(tone: HealthDisplayTone): string {
+  if (tone === "healthy") return "text-emerald-700";
+  if (tone === "degraded") return "text-amber-700";
+  if (tone === "unavailable") return "text-rose-700";
+  if (tone === "unconfigured") return "text-amber-700";
+  return "text-stone-700";
+}
 
 interface AuditEventView {
   at: string;
@@ -28,6 +44,7 @@ interface Props {
   submitting: boolean;
   focusRing: string;
   health: AwsHealthSnapshot | null;
+  healthError?: string | null;
   activeCollectionPoints: CollectionPoint[];
   activeInventory: InventoryRecord[];
   activeShelters: Shelter[];
@@ -44,6 +61,7 @@ export function AuditView({
   submitting,
   focusRing,
   health,
+  healthError = null,
   activeCollectionPoints,
   activeInventory,
   activeShelters,
@@ -53,6 +71,12 @@ export function AuditView({
   handleEscalateStale,
   fetchS3ArchiveHistory,
 }: Props) {
+  const dynamo = resolveDynamoDisplay(health);
+  const gsi1 = resolveGsi1Display(health);
+  const cognito = resolveCognitoDisplay(health);
+  const s3 = resolveS3Display(health);
+  const cloudwatch = resolveCloudWatchDisplay(health);
+
   return (
     <section aria-label="Audit and invariants" className="space-y-6">
       <div className="rounded-2xl border border-stone-200 bg-white p-5 text-xs shadow-xs">
@@ -101,38 +125,56 @@ export function AuditView({
             <p className="text-[10px] font-semibold uppercase tracking-wide text-stone-500">
               DynamoDB + GSI1
             </p>
-            <p className="mt-1 font-mono text-xs font-bold text-emerald-700">
-              {health?.dynamodb.status ?? "CHECKING"} (
-              {health?.dynamodb.gsi1Status ?? "Not checked"})
+            <p className={`mt-1 font-mono text-xs font-bold ${lightToneText(dynamo.tone)}`}>
+              {dynamo.label}
+            </p>
+            <p className="mt-0.5 text-[10px] text-stone-500">
+              GSI1: {gsi1.label}
+              {dynamo.detail ? ` · ${dynamo.detail}` : ""}
             </p>
           </div>
           <div className="rounded-xl border border-stone-100 bg-stone-50 p-3">
             <p className="text-[10px] font-semibold uppercase tracking-wide text-stone-500">
               Cognito + CSRF
             </p>
-            <p className="mt-1 font-mono text-xs font-bold text-emerald-700">
-              {health?.cognito.configured ? "Configured" : "Not checked"}
+            <p className={`mt-1 font-mono text-xs font-bold ${lightToneText(cognito.tone)}`}>
+              {cognito.label}
             </p>
+            {cognito.detail && (
+              <p className="mt-0.5 text-[10px] text-stone-500">{cognito.detail}</p>
+            )}
           </div>
           <div className="rounded-xl border border-stone-100 bg-stone-50 p-3">
             <p className="text-[10px] font-semibold uppercase tracking-wide text-stone-500">
               Private S3 Archive
             </p>
-            <p className="mt-1 font-mono text-xs font-bold text-emerald-700">
-              {health?.s3Archive?.configured
-                ? "Configured; access not checked"
-                : "Not configured"}
+            <p className={`mt-1 font-mono text-xs font-bold ${lightToneText(s3.tone)}`}>
+              {s3.label}
             </p>
+            {s3.detail && (
+              <p className="mt-0.5 text-[10px] text-stone-500">{s3.detail}</p>
+            )}
           </div>
           <div className="rounded-xl border border-stone-100 bg-stone-50 p-3">
             <p className="text-[10px] font-semibold uppercase tracking-wide text-stone-500">
               CloudWatch Metrics
             </p>
-            <p className="mt-1 font-mono text-xs font-bold text-stone-900">
-              {health?.cloudwatch?.namespace ?? "BlanketRun/Operations"}
+            <p className={`mt-1 font-mono text-xs font-bold ${lightToneText(cloudwatch.tone)}`}>
+              {cloudwatch.label}
             </p>
+            {cloudwatch.detail && (
+              <p className="mt-0.5 text-[10px] text-stone-500">{cloudwatch.detail}</p>
+            )}
           </div>
         </div>
+        {!health && (
+          <p className="mt-3 text-[11px] text-stone-500">
+            {healthError ??
+              (mode === "sample"
+                ? "Practice Mode does not run live AWS checks. Sign in with an authenticated coordinator session for live AWS verification."
+                : "Authenticated coordinator session required for live AWS health verification.")}
+          </p>
+        )}
       </div>
 
       <InvariantAuditPanel

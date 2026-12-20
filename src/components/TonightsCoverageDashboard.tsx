@@ -115,6 +115,7 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
   const [traces, setTraces] = useState<OperationTraceEntry[]>([]);
   const [health, setHealth] = useState<AwsHealthSnapshot | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
+  const [healthError, setHealthError] = useState<string | null>(null);
   const [authUser, setAuthUser] = useState<AuthUserView | null>(null);
   const [loginEmail, setLoginEmail] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
@@ -274,21 +275,39 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
 
   const fetchHealth = useCallback(async () => {
     setHealthLoading(true);
+    setHealthError(null);
     try {
       const res = await fetch("/api/health", { cache: "no-store" });
       if (res.ok) {
         const data = (await res.json()) as AwsHealthSnapshot;
         setHealth(data);
+        setHealthError(null);
+      } else if (res.status === 401 || res.status === 403) {
+        setHealth(null);
+        setHealthError(
+          "Authenticated coordinator session required for live AWS health verification."
+        );
+      } else if (res.status === 429) {
+        setHealthError("Rate limit exceeded. Please wait before retrying.");
+      } else {
+        setHealthError("Unable to verify live AWS health right now.");
       }
     } catch {
-      // Ignore transient network errors
+      setHealthError("Unable to reach the health check endpoint.");
     } finally {
       setHealthLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    if (activeTab === "audit" && mode === "live" && authUser?.role === "coordinator") void fetchHealth();
+    if (mode === "sample") {
+      setHealth(null);
+      setHealthError(null);
+      return;
+    }
+    if (activeTab === "audit" && mode === "live" && authUser?.role === "coordinator") {
+      void fetchHealth();
+    }
   }, [activeTab, mode, authUser?.role, fetchHealth]);
 
   useEffect(() => {
@@ -1770,7 +1789,7 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
 
         {/* Live Accounting Invariant Audit & Protected Audit Log */}
         {activeTab === "audit" && (
-          <AuditView mode={mode} viewerRole={viewerRole} submitting={submitting} focusRing={focusRing} health={health} activeCollectionPoints={activeCollectionPoints} activeInventory={activeInventory} activeShelters={activeShelters} activeRequests={activeRequests} s3ArchiveHistory={s3ArchiveHistory} auditEvents={auditEvents} handleEscalateStale={handleEscalateStale} fetchS3ArchiveHistory={fetchS3ArchiveHistory} />
+          <AuditView mode={mode} viewerRole={viewerRole} submitting={submitting} focusRing={focusRing} health={health} healthError={healthError} activeCollectionPoints={activeCollectionPoints} activeInventory={activeInventory} activeShelters={activeShelters} activeRequests={activeRequests} s3ArchiveHistory={s3ArchiveHistory} auditEvents={auditEvents} handleEscalateStale={handleEscalateStale} fetchS3ArchiveHistory={fetchS3ArchiveHistory} />
         )}
 
         {mode === "sample" && activeTab === "runs" && (
@@ -1795,6 +1814,7 @@ export function TonightsCoverageDashboard({ initialSection = "coverage" }: { ini
               authUser={authUser}
               health={health}
               healthLoading={healthLoading}
+              healthError={healthError}
               traces={traces}
               submitting={submitting}
               onRefreshHealth={() => void fetchHealth()}

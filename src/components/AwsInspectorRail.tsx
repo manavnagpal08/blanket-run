@@ -1,5 +1,16 @@
 "use client";
 
+import {
+  resolveCloudWatchDisplay,
+  resolveCognitoDisplay,
+  resolveDynamoDisplay,
+  resolveGsi1Display,
+  resolveInvariantsDisplay,
+  resolveOverallHealthBadge,
+  resolveS3Display,
+  type AwsHealthSnapshotShape,
+  type HealthDisplayTone,
+} from "@/lib/aws/health-status";
 import { DatabaseIcon, LockIcon, ShieldIcon } from "./Icons";
 
 export interface OperationTraceEntry {
@@ -12,36 +23,22 @@ export interface OperationTraceEntry {
   durationMs: number;
 }
 
-export interface AwsHealthSnapshot {
-  ok: boolean;
-  region: string;
-  dynamodb: {
-    tableName: string;
-    status: string;
-    billingMode: string;
-    gsi1Status: string;
-    error: string | null;
-  };
-  cognito: {
-    configured: boolean;
-    userPoolId: string | null;
-  };
-  s3Archive?: {
-    configured: boolean;
-    bucket: string | null;
-    privateAccessBlocked: boolean | null;
-  };
-  cloudwatch?: {
-    namespace: string;
-    metricsLast3h: Record<string, number> | null;
-  };
-  invariants: {
-    checked: boolean;
-    inventoryRecords: number;
-    requestLines: number;
-    violations: string[];
-  };
-  checkedAt: string;
+export type AwsHealthSnapshot = AwsHealthSnapshotShape;
+
+function darkToneText(tone: HealthDisplayTone): string {
+  if (tone === "healthy") return "text-emerald-300";
+  if (tone === "degraded") return "text-amber-300";
+  if (tone === "unavailable") return "text-rose-300";
+  if (tone === "unconfigured") return "text-amber-300";
+  return "text-stone-300";
+}
+
+function darkBadgeClass(tone: HealthDisplayTone): string {
+  if (tone === "healthy") return "bg-emerald-500/20 text-emerald-300";
+  if (tone === "degraded") return "bg-amber-500/20 text-amber-300";
+  if (tone === "unavailable") return "bg-rose-500/20 text-rose-300";
+  if (tone === "unconfigured") return "bg-amber-500/20 text-amber-300";
+  return "bg-stone-700/60 text-stone-300";
 }
 
 export function AwsInspectorRail({
@@ -49,6 +46,7 @@ export function AwsInspectorRail({
   authUser,
   health,
   healthLoading,
+  healthError = null,
   traces,
   submitting,
   onRefreshHealth,
@@ -64,6 +62,7 @@ export function AwsInspectorRail({
   authUser: { email: string; role: string; orgId: string } | null;
   health: AwsHealthSnapshot | null;
   healthLoading: boolean;
+  healthError?: string | null;
   traces: OperationTraceEntry[];
   submitting: boolean;
   onRefreshHealth: () => void;
@@ -75,6 +74,14 @@ export function AwsInspectorRail({
   onSeedLiveDemo: () => void;
   onArchiveToS3: () => void;
 }) {
+  const badge = resolveOverallHealthBadge(health, healthLoading, healthError);
+  const dynamo = resolveDynamoDisplay(health);
+  const gsi1 = resolveGsi1Display(health);
+  const cognito = resolveCognitoDisplay(health);
+  const s3 = resolveS3Display(health);
+  const cloudwatch = resolveCloudWatchDisplay(health);
+  const invariants = resolveInvariantsDisplay(health);
+
   return (
     <aside aria-label="AWS Architecture and Live Trace" className="no-print space-y-4">
       {/* AWS Stack & Live Health Card */}
@@ -85,60 +92,84 @@ export function AwsInspectorRail({
             <span>AWS Architecture &amp; Health</span>
           </div>
           <span
-            className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
-              health?.dynamodb.status === "ACTIVE"
-                ? "bg-emerald-500/20 text-emerald-300"
-                : "bg-amber-500/20 text-amber-300"
-            }`}
+            className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${darkBadgeClass(badge.tone)}`}
           >
-            {health?.dynamodb.status ?? "CHECKING"}
+            {badge.label}
           </span>
         </div>
 
         <dl className="mt-3 space-y-2 border-t border-stone-800 pt-3 text-[11px]">
           <div className="flex items-center justify-between gap-2">
             <dt className="text-stone-400">DynamoDB Table</dt>
-            <dd className="font-mono text-stone-200">
-              {health?.dynamodb.tableName ?? "blanket-run"} ({health?.dynamodb.billingMode ?? "PAY_PER_REQUEST"})
+            <dd className={`text-right font-mono ${darkToneText(dynamo.tone)}`}>
+              <div>{dynamo.label}</div>
+              {dynamo.detail && (
+                <div className="text-[10px] text-stone-400">{dynamo.detail}</div>
+              )}
             </dd>
           </div>
           <div className="flex items-center justify-between gap-2">
             <dt className="text-stone-400">GSI1 Index</dt>
-            <dd className="font-mono text-emerald-300">
-              {health?.dynamodb.gsi1Status ?? "Not checked"}
+            <dd className={`text-right font-mono ${darkToneText(gsi1.tone)}`}>
+              <div>{gsi1.label}</div>
+              {gsi1.detail && (
+                <div className="text-[10px] text-stone-400">{gsi1.detail}</div>
+              )}
             </dd>
           </div>
           <div className="flex items-center justify-between gap-2">
             <dt className="text-stone-400">Identity</dt>
-            <dd className="flex items-center gap-1 font-mono text-stone-200">
-              <LockIcon className="h-3 w-3 text-emerald-400" />
-              {health?.cognito.userPoolId ?? "Cognito"}
+            <dd className={`text-right font-mono ${darkToneText(cognito.tone)}`}>
+              <div className="flex items-center justify-end gap-1">
+                <LockIcon className={`h-3 w-3 ${darkToneText(cognito.tone)}`} />
+                <span>{cognito.label}</span>
+              </div>
+              {cognito.detail && (
+                <div className="text-[10px] text-stone-400">{cognito.detail}</div>
+              )}
             </dd>
           </div>
           <div className="flex items-center justify-between gap-2">
             <dt className="text-stone-400">Private S3</dt>
-            <dd className="font-mono text-emerald-300">
-              {health?.s3Archive?.configured ? "Configured; public access not verified" : "Not configured"}
+            <dd className={`text-right font-mono ${darkToneText(s3.tone)}`}>
+              <div>{s3.label}</div>
+              {s3.detail && (
+                <div className="text-[10px] text-stone-400">{s3.detail}</div>
+              )}
             </dd>
           </div>
           <div className="flex items-center justify-between gap-2">
             <dt className="text-stone-400">Telemetry</dt>
-            <dd className="font-mono text-stone-200">
-              {health?.cloudwatch?.namespace ?? "CloudWatch"}
+            <dd className={`text-right font-mono ${darkToneText(cloudwatch.tone)}`}>
+              <div>{cloudwatch.label}</div>
+              {cloudwatch.detail && (
+                <div className="text-[10px] text-stone-400">{cloudwatch.detail}</div>
+              )}
             </dd>
           </div>
           <div className="flex items-center justify-between gap-2">
             <dt className="text-stone-400">Invariants</dt>
-            <dd className="flex items-center gap-1 text-emerald-300">
-              <ShieldIcon className="h-3 w-3" />
-              {health?.invariants.checked
-                ? health.invariants.violations.length === 0
-                  ? `0 violations (${health.invariants.inventoryRecords} inv, ${health.invariants.requestLines} req)`
-                  : `${health.invariants.violations.length} violations`
-                : "Sign in for org audit"}
+            <dd className={`text-right ${darkToneText(invariants.tone)}`}>
+              <div className="flex items-center justify-end gap-1">
+                <ShieldIcon className="h-3 w-3" />
+                <span>{invariants.label}</span>
+              </div>
+              {invariants.detail && (
+                <div className="text-[10px] text-stone-400">{invariants.detail}</div>
+              )}
             </dd>
           </div>
         </dl>
+        {!health && !healthLoading && (
+          <p className="mt-2.5 text-[10px] text-stone-400">
+            {healthError ??
+              (mode === "sample"
+                ? "Practice Mode does not run live AWS checks. Sign in with an authenticated coordinator session to verify live AWS status."
+                : authUser?.role === "coordinator"
+                  ? "Run live verification to check AWS connectivity and organisation invariants."
+                  : "Authenticated coordinator session required for live AWS health verification.")}
+          </p>
+        )}
 
         <div className="mt-3 grid grid-cols-1 gap-2 border-t border-stone-800 pt-3">
           <button
